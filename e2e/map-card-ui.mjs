@@ -57,6 +57,7 @@ const look = (page) => page.evaluate(() => {
   };
   return {
     x: centre.x, y: centre.y, zoom: state.map.getZoom(), card: box('#mapCard'), top: box('#mapTop .map-grades'), bar: box('#modeBar'),
+    plus: box('#map .leaflet-control-zoom'),
     id: state.mapCardId, picked: [...document.querySelectorAll('#map .fuel-pin.picked')].length, popup: !!document.querySelector('.leaflet-popup'),
     text: document.querySelector('#mapCard')?.textContent.replace(/\s+/g, ' ').trim() || '', width: innerWidth,
   };
@@ -120,6 +121,8 @@ async function phone(label, browserType, device) {
     check(`${where}: the card lies between the grades and the bottom bar, inside the screen`, !!now.card && now.card.top >= now.top.bottom - 1 && now.card.bottom <= now.bar.top + 1
       && now.card.left >= 0 && now.card.right <= now.width + 1);
     check(`${where}: the card is not over its own pin`, !!now.card && !(pin.y > now.card.top && pin.y < now.card.bottom));
+    // «+» and «−» stand in the corner the card lies along.
+    check(`${where}: «+» and «−» are clear of the card`, !!now.card && (!now.plus || now.plus.bottom <= now.card.top + 1 || now.plus.top >= now.card.bottom - 1));
     check(`${where}: that pin alone is marked, and no popup opened`, now.picked === 1 && !now.popup);
     check(`${where}: the card names the station and offers to open it («${now.text.slice(0, 60)}…»)`, now.text.includes('Открыть и отметить') && /АИ-95|95/.test(now.text));
     await page.screenshot({ path: path.join(OUT, `map-card-${label}-${where.replace(/\s+/g, '-')}.png`) });

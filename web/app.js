@@ -5598,7 +5598,9 @@ function mapCardHtml(station) {
   }).join('');
   const km = liveDistanceKm(station);
   const witness = eyewitnessLine(station.grade, station.id);
-  const price = station.grade.price_rub == null ? '' : `<b class="map-card-price">${station.grade.price_rub.toFixed(2).replace('.', ',')} ₽/л</b>`;
+  // One feed's price is said to be unconfirmed, the way the list says it.
+  const price = station.grade.price_rub == null ? '' : `<span class="map-card-price"><b>${station.grade.price_rub.toFixed(2).replace('.', ',')} ₽/л</b>${
+    (station.grade.price_sources ?? 0) >= 2 ? '' : '<small>цена не подтверждена</small>'}</span>`;
   return '<button type="button" class="map-card-close" data-map-card-close aria-label="Закрыть">✕</button>'
     + `<div class="map-card-title">${escapeHtml(displayNetwork(station.network))}</div>`
     + `<div class="map-card-address">${escapeHtml(shortAddress(station.address))}${km == null ? '' : ` · ${formatDistance(km)}`}</div>`

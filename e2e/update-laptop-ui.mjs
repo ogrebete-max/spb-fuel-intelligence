@@ -16,6 +16,7 @@ const SITE = fileURLToPath(new URL('../site', import.meta.url));
 const PORT = 9111;
 let build = 'build-a';
 let slowPage = 0;
+let workerSalt = '';
 const pages = { served: 0 };
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
 const server = http.createServer((req, res) => {
@@ -41,6 +42,11 @@ const server = http.createServer((req, res) => {
     }
     if (name === '/static-data/meta.json') {
       res.end(JSON.stringify({ ...JSON.parse(data.toString('utf8')), build }));
+      return;
+    }
+    // The same worker in other bytes: a browser takes it for a new one.
+    if (name === '/sw.js' && workerSalt) {
+      res.end(`${data.toString('utf8')}\n// ${workerSalt}\n`);
       return;
     }
     res.end(data);
@@ -124,6 +130,24 @@ async function run(label, browserType, device) {
   }
   slowPage = 0;
   check(`and it lands on the new build by itself (${await slow.evaluate(() => window.SPBFI_BUILD)})`, await becomes(slow, () => window.SPBFI_BUILD === 'build-d', null, 30000));
+
+  // 4. The worker is swapped under an open app with the very build it runs: an
+  // iPhone does that to a home-screen app left alone for a week or two, and the
+  // page used to reload a second after it opened (work log, 14 and 27 Dec 2026).
+  if (controlled) {
+    let swapLoads = 0;
+    slow.on('load', () => { swapLoads += 1; });
+    await slow.waitForSelector('.station-card', { timeout: 30000 });
+    await aMinuteLater(slow);
+    await slow.evaluate(() => { navigator.serviceWorker.addEventListener('controllerchange', () => { window.workerSwapped = true; }); });
+    workerSalt = `swapped-${Date.now()}`;
+    await slow.evaluate(() => navigator.serviceWorker.getRegistration().then((registration) => registration.update()).then(() => true));
+    const swapped = await becomes(slow, () => window.workerSwapped === true, null, 20000);
+    await slow.waitForTimeout(3000);
+    check(`a worker swapped under the open app (${swapped}) leaves the page as it is (${swapLoads} more loads)`,
+      swapped && swapLoads === 0 && await slow.evaluate(() => !!document.querySelector('.station-card')));
+    workerSalt = '';
+  }
 
   check(`no page errors (${errors.length})`, errors.length === 0);
   if (errors.length) console.log(errors.slice(0, 5).join('\n'));
