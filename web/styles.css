@@ -1034,6 +1034,8 @@ body.driving .toast-stack { display: none; }
    «⌖» or a tap on the panel brings the car back. */
 .drive-recenter { display: none; font-size: 24px; }
 .drive.free .drive-recenter { display: grid; }
+/* A scale set by hand is still in force: «⌖» gives the app's own scale back. */
+.drive.scaled .drive-recenter { display: grid; }
 .drive.free:not([data-kind="tapped"]) :is(.drive-sheet, .drive-full) > :not(.drive-where, .drive-line, .drive-title, .drive-go) { display: none; }
 .drive-route-toggle { font-size: 21px; }
 .drive-route-toggle[aria-pressed="true"] { background: var(--plate); color: var(--plateink); }
@@ -1120,7 +1122,29 @@ body.driving .toast-stack { display: none; }
   .map-grades button.active { background: #0d3328; color: #c9f06b; }
   .map-round { width: 48px; height: 48px; flex: 0 0 auto; border: 0; border-radius: 50%; background: rgba(255, 255, 255, .95); color: #0d3328; font-size: 24px; line-height: 1; box-shadow: 0 4px 16px rgba(5, 25, 18, .22); cursor: pointer; }
   body.map-screen .map-area-button, body.map-screen .drive-button { display: none !important; }
+  /* The station tapped on the map: a card along the bottom of the map, or under
+     the grades when its pin is low (28 Dec 2026). The map itself does not move. */
+  body.map-screen .map-card:not([hidden]) { position: absolute; z-index: 660; left: 10px; right: 10px; bottom: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 14px 16px 16px; border-radius: 18px; background: #fff; color: #10231d; box-shadow: 0 8px 28px rgba(5, 25, 18, .32); }
+  body.map-screen .map-card.up { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 70px); }
+  .map-card-close { position: absolute; top: 6px; right: 6px; width: 44px; height: 44px; border: 0; border-radius: 50%; background: transparent; color: #54645d; font-size: 20px; line-height: 1; cursor: pointer; touch-action: manipulation; }
+  .map-card-title { padding-right: 44px; font-size: 18px; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
+  .map-card-address { padding-right: 44px; font-size: 14px; line-height: 1.3; color: #54645d; overflow-wrap: anywhere; }
+  .map-card-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .map-card-status { color: var(--popup-color); font-size: 15px; font-weight: 800; }
+  .map-card-price { font-size: 17px; font-weight: 800; white-space: nowrap; }
+  body.map-screen .map-wrap .leaflet-bottom { bottom: var(--map-card-lift, 0px); transition: bottom .15s ease-out; }
+  .map-card-grades { flex-wrap: wrap; gap: 6px; }
+  .map-card-grades i { padding: 4px 9px; border-radius: 9px; background: #f1f5f1; font-size: 14px; }
+  .map-card-grades i.mine { box-shadow: inset 0 0 0 2px currentColor; }
+  .map-card-eye { font-size: 14px; font-weight: 700; }
+  .map-card-eye.yes { color: #1f7a4d; }
+  .map-card-eye.no { color: #b8333a; }
+  .map-card-open { min-height: 48px; margin-top: 4px; border: 0; border-radius: 14px; background: #0d3328; color: #fff; font: inherit; font-size: 16px; font-weight: 800; cursor: pointer; touch-action: manipulation; }
+  /* The pin the card is about. */
+  .fuel-pin.picked .fuel-marker { width: 24px; height: 24px; left: -2px; top: -6px; box-shadow: 0 0 0 4px rgba(13, 51, 40, .85), 0 2px 9px rgba(0, 0, 0, .3); }
+  body.map-screen .map-tiles-note:not([hidden]) { display: block; position: absolute; z-index: 640; left: 10px; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 70px); padding: 10px 14px; border-radius: 14px; background: rgba(255, 255, 255, .96); color: #6b4a06; font-size: 14px; line-height: 1.35; box-shadow: 0 4px 16px rgba(5, 25, 18, .22); pointer-events: none; }
 }
+.map-card, .map-tiles-note { display: none; }
 
 /* The work log and «Сообщить о проблеме» (25 Sep 2026): the switch and the name
    under «i», the form in a drawer over any screen, the navigator included.

@@ -5,8 +5,9 @@
 // now kept between moves and built again only when what they show changes.
 // Checked here, on the map screen with every answer run out (the worst case):
 // a pan keeps the very same pin elements and costs next to nothing, a pin's
-// popup stays open while the map moves, labels come closer in and go further
-// out, another grade repaints the pins, and «👁 Свои» leaves no pin behind.
+// card stays open while the map moves (a popup, until 28 Dec 2026: see
+// map-card-ui.mjs), labels come closer in and go further out, another grade
+// repaints the pins, and «👁 Свои» leaves no pin behind.
 // WebKit (iPhone) and Chromium (Android).
 //   node e2e/map-pins-ui.mjs
 import http from 'node:http';
@@ -93,18 +94,21 @@ async function run(label, browserType, device) {
   console.log(`     (a pan took ${pans.join(', ')} ms; building every pin anew ${full} ms)`);
   check('a pan costs a small part of building the pins anew', Math.max(...pans) < Math.max(40, full / 4));
 
-  // A pin's popup stays open while the map moves under it.
+  // A pin's card stays open while the map moves under it.
   const opened = await page.evaluate(() => {
     const pin = [...mapPins.values()].find((item) => state.map.getBounds().pad(-0.3).contains(item.marker.getLatLng()));
-    pin.marker.openPopup();
+    pin.marker.fire('click');
     return pin.station.id;
   });
-  check('a tapped pin opens its popup', await becomes(page, () => !!document.querySelector('.leaflet-popup .popup-open'), null, 3000));
-  check('with that station in it', (await page.evaluate(() => document.querySelector('.leaflet-popup .popup-open')?.getAttribute('onclick') || '')).includes(opened));
+  check('a tapped pin puts its station on the card', await becomes(page, (id) => state.mapCardId === id && !document.querySelector('#mapCard').hidden
+    && !!document.querySelector('#mapCard [data-map-card-open]'), opened, 3000));
+  check('and opens no popup', await page.evaluate(() => !document.querySelector('.leaflet-popup')));
   await page.evaluate(() => state.map.panBy([40, 30], { animate: false }));
   await page.waitForTimeout(300);
-  check('the popup stays open after the map moves', await page.evaluate(() => !!document.querySelector('.leaflet-popup .popup-open')));
-  await page.evaluate(() => state.map.closePopup());
+  check('the card stays after the map moves, its pin the one marked', await page.evaluate((id) => state.mapCardId === id && !document.querySelector('#mapCard').hidden
+    && document.querySelectorAll('#map .fuel-pin.picked').length === 1, opened));
+  await page.click('#mapCard [data-map-card-close]');
+  check('«✕» puts the card away', await becomes(page, () => !state.mapCardId && document.querySelector('#mapCard').hidden && !document.querySelector('#map .fuel-pin.picked'), null, 3000));
 
   // Closer in the pins in sight carry labels; further out they do not.
   await page.evaluate(() => state.map.setView([59.93428, 30.33512], 14, { animate: false }));

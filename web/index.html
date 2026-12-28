@@ -148,6 +148,9 @@
             </div>
             <button type="button" class="map-round" id="mapLocate" aria-label="Где я">⌖</button>
           </div>
+          <!-- A phone's map screen: the station tapped on the map (web/app.js, showMapCard). -->
+          <div class="map-card" id="mapCard" hidden></div>
+          <div class="map-tiles-note" id="mapTilesNote" hidden>Фон карты не загружается: нет связи с сервером карт. Заправки и их цвета показаны верно.</div>
           <button id="driveButton" class="drive-button" type="button">🚗 За рулём</button>
           <div class="map-fallback" id="mapFallback" hidden>Карта не загрузилась. Список АЗС продолжает работать.</div>
         </div>

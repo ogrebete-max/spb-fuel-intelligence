@@ -5309,11 +5309,48 @@ function initMap() {
   mapElement.addEventListener('wheel', (event) => event.stopPropagation(), { passive: true });
   mapElement.addEventListener('pointerdown', () => { state.map.dragging.enable(); });
   L.control.zoom({ position: 'bottomright' }).addTo(state.map);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  watchTiles(L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 18
-  }).addTo(state.map);
+  }).addTo(state.map), 'map');
   state.markers = L.layerGroup().addTo(state.map);
   state.map.on('moveend', () => { $('#mapAreaButton').style.display = 'block'; renderMarkers(); });
+  // A tap on the map itself puts the station's card away.
+  state.map.on('click', () => hideMapCard());
+  $('#mapCard')?.addEventListener('click', (event) => {
+    if (event.target.closest('[data-map-card-close]')) hideMapCard();
+    else if (event.target.closest('[data-map-card-open]') && state.mapCardId) openStation(state.mapCardId);
+  });
+}
+
+// The map's background comes from OpenStreetMap's servers, apart from the app's
+// own data. When it does not come, the pins lie on plain grey and the map reads
+// as broken (28 Dec 2026, the owner: «с картой проблемы какие-то, она не
+// отображается» — nothing in the work log could say whether that was it). Now a
+// failed tile leaves a line in the log, and after several in a row with none
+// loaded in between the map screen says what the matter is.
+const TILES_DOWN_AFTER = 4;
+function watchTiles(layer, where) {
+  let failed = 0;
+  let loaded = 0;
+  let streak = 0;
+  layer.on('tileerror', () => {
+    failed += 1;
+    streak += 1;
+    worklog('tile_error', { on: where, failed, loaded, online: navigator.onLine }, { every: 60000, key: `tile_error:${where}` });
+    if (streak >= TILES_DOWN_AFTER && where === 'map') showTilesNote(true);
+  });
+  layer.on('tileload', () => {
+    loaded += 1;
+    if (!streak) return;
+    streak = 0;
+    if (where === 'map') showTilesNote(false);
+  });
+  return layer;
+}
+
+function showTilesNote(on) {
+  const note = $('#mapTilesNote');
+  if (note && note.hidden === on) note.hidden = !on;
 }
 
 // A phone has three screens (15 Sep 2026): the navigator, the ordinary map over
@@ -5335,6 +5372,7 @@ function showScreen(name) {
     item.setAttribute('aria-checked', String(item.dataset.mapGrade === state.grade));
   });
   if (map) loadMapStations();
+  else hideMapCard({ repaint: false });
   if (state.map) setTimeout(() => { state.map.invalidateSize(); renderMarkers(); }, 80);
   track('view_change', { view: state.view });
 }
@@ -5450,25 +5488,39 @@ function renderMarkers() {
     const answered = state.mapStations.filter((station) => station.grade.status !== 'NO_FRESH_DATA');
     stations = answered.length >= MAP_ANSWERED_ENOUGH ? answered : state.mapStations;
   }
+  // On a phone's map screen a tap puts the station on a card at the edge of the
+  // map, and that station's pin stays on the map however far out it is.
+  const card = mapScreenOn();
+  const picked = card ? state.mapCardId : null;
+  if (picked && whole && !stations.some((station) => station.id === picked)) {
+    const station = state.mapStations.find((item) => item.id === picked);
+    if (station) stations = [...stations, station];
+  }
   const wanted = new Set();
   let built = false;
   stations.forEach((station) => {
     const { lat, lon } = station.location;
     const status = STATUS[station.grade.status];
     const withLabel = labelled && bounds.contains([lat, lon]);
-    const html = `<div class="fuel-pin${withLabel ? ' labelled' : ''}" style="--marker:${status.color}"><span class="fuel-marker"></span>${withLabel ? pinLabel(station) : ''}</div>`;
+    const mine = station.id === picked;
+    const html = `<div class="fuel-pin${withLabel ? ' labelled' : ''}${mine ? ' picked' : ''}" style="--marker:${status.color}"><span class="fuel-marker"></span>${withLabel ? pinLabel(station) : ''}</div>`;
     wanted.add(station.id);
     const kept = mapPins.get(station.id);
-    if (kept && kept.html === html && kept.lat === lat && kept.lon === lon) {
-      // The popup is written when it opens, from the newest data of the station.
+    if (kept && kept.html === html && kept.lat === lat && kept.lon === lon && kept.card === card) {
+      // The popup or the card is written from the newest data of the station.
       kept.station = station;
       return;
     }
     if (kept) state.markers.removeLayer(kept.marker);
     const icon = L.divIcon({ className: '', html, iconSize: [20, 20], iconAnchor: [10, 20] });
-    const marker = L.marker([lat, lon], { icon, stationId: station.id });
-    const pin = { marker, html, lat, lon, station };
-    marker.bindPopup(() => pinPopup(pin.station));
+    const marker = L.marker([lat, lon], { icon, stationId: station.id, zIndexOffset: mine ? 900 : 0 });
+    const pin = { marker, html, lat, lon, station, card };
+    // A popup made the map move to fit it in: the city slid a hundred pixels
+    // from under the finger, and the popup lay half under the grades (28 Dec
+    // 2026, the owner: «при тапании она куда-то вообще в сторону вытаскивает»).
+    // Beside the list on a computer the popup stays as it was.
+    if (card) marker.on('click', () => showMapCard(pin.station));
+    else marker.bindPopup(() => pinPopup(pin.station));
     marker.addTo(state.markers);
     mapPins.set(station.id, pin);
     built = true;
@@ -5481,6 +5533,79 @@ function renderMarkers() {
   // A kept pin keeps the «рядом» it was painted with; the phone's own moves
   // repaint them all (refreshNearby).
   if (built) paintNearby();
+  paintMapCard();
+}
+
+// The station tapped on a phone's map screen. The map stays where the finger
+// left it: the card lies along the bottom of the map, or under the grades when
+// the pin it is about is low on the map and would be covered.
+function showMapCard(station) {
+  const card = $('#mapCard');
+  if (!card || !state.map || !station?.location) return;
+  state.mapCardId = station.id;
+  state.mapCardHtml = mapCardHtml(station);
+  card.innerHTML = state.mapCardHtml;
+  card.hidden = false;
+  card.classList.remove('up');
+  const point = state.map.latLngToContainerPoint([station.location.lat, station.location.lon]);
+  card.classList.toggle('up', point.y > state.map.getSize().y - card.offsetHeight - 40);
+  liftMapControls();
+  renderMarkers();
+}
+
+// «+» and «−» stand in the corner the card lies along: they move up over it.
+function liftMapControls() {
+  const card = $('#mapCard');
+  const wrap = card?.closest('.map-wrap');
+  if (!wrap) return;
+  const lift = card.hidden || card.classList.contains('up') ? 0 : card.offsetHeight + 12;
+  wrap.style.setProperty('--map-card-lift', `${lift}px`);
+}
+
+function hideMapCard({ repaint = true } = {}) {
+  const card = $('#mapCard');
+  if (!state.mapCardId && (!card || card.hidden)) return;
+  state.mapCardId = null;
+  state.mapCardHtml = '';
+  if (card) {
+    card.hidden = true;
+    card.replaceChildren();
+  }
+  liftMapControls();
+  if (repaint) renderMarkers();
+}
+
+// A new snapshot or another grade: the card says what its station says now.
+function paintMapCard() {
+  const card = $('#mapCard');
+  if (!card || card.hidden || !state.mapCardId) return;
+  const station = mapPins.get(state.mapCardId)?.station;
+  if (!station) return;
+  const html = mapCardHtml(station);
+  if (html === state.mapCardHtml) return;
+  state.mapCardHtml = html;
+  card.innerHTML = html;
+  liftMapControls();
+}
+
+function mapCardHtml(station) {
+  const status = STATUS[station.grade.status];
+  const brief = briefFor(station.id);
+  const grades = Object.keys(GRADE_LABELS).map((grade) => {
+    const known = grade === state.grade ? station.grade.status : (brief[grade]?.s || 'NO_FRESH_DATA');
+    const mark = GRADE_MARK[known] || GRADE_MARK.NO_FRESH_DATA;
+    return `<i class="${mark.tone}${grade === state.grade ? ' mine' : ''}">${escapeHtml(GRADE_LABELS[grade].replace('АИ-', ''))} ${mark.sign}</i>`;
+  }).join('');
+  const km = liveDistanceKm(station);
+  const witness = eyewitnessLine(station.grade, station.id);
+  const price = station.grade.price_rub == null ? '' : `<b class="map-card-price">${station.grade.price_rub.toFixed(2).replace('.', ',')} ₽/л</b>`;
+  return '<button type="button" class="map-card-close" data-map-card-close aria-label="Закрыть">✕</button>'
+    + `<div class="map-card-title">${escapeHtml(displayNetwork(station.network))}</div>`
+    + `<div class="map-card-address">${escapeHtml(shortAddress(station.address))}${km == null ? '' : ` · ${formatDistance(km)}`}</div>`
+    + `<div class="map-card-line"><span class="map-card-status" style="--popup-color:${status.color}">${escapeHtml(GRADE_LABELS[state.grade])}: ${escapeHtml(station.grade.label)}</span>${price}</div>`
+    + `<div class="map-card-grades pin-grades">${grades}</div>`
+    + (witness ? `<div class="map-card-eye ${witness.tone}">👁 свои: ${witness.tone === 'yes' ? 'есть' : 'нет'}</div>` : '')
+    + '<button type="button" class="map-card-open" data-map-card-open>Открыть и отметить</button>';
 }
 
 function pinPopup(station) {
@@ -5626,6 +5751,11 @@ const DRIVE_PASSED_KEEP_MS = 20000;
 const DRIVE_PASSED_KEEP_METRES = 500;
 // A map moved by hand comes back to the car this long after the last touch.
 const DRIVE_FREE_MS = 8000;
+// A finger that lands and slips less than this has tapped, not dragged. A touch
+// in a moving car slips, and Leaflet's own three pixels let the map go at a tap.
+const DRIVE_TAP_SLIP = 12;
+// A scale set by hand is kept this long after the map is back with the car.
+const DRIVE_HAND_ZOOM_MS = 3 * 60 * 1000;
 // A station tapped on the map is what the panel talks about this long.
 const DRIVE_TAPPED_MS = 30000;
 // Whether the way to the station is drawn: «🛣» switches it, and it stays so.
@@ -5677,6 +5807,9 @@ const DRIVE_FALLBACK_PLACE = { lat: 59.94, lon: 30.31 };
 const drive = {
   open: false, map: null, markers: new Map(), side: 0, car: null, center: null, zoom: DRIVE_ZOOM, rotation: 0, turned: null,
   free: false, freeUntil: 0, pressed: false, flyingUntil: 0, place: null, tapped: null, routeOn: true, passenger: false,
+  // Whether a finger moves the map as it lies, turned with the road; whether the
+  // hand is changing the scale; and the scale it left.
+  turnsUnderFinger: false, byHand: false, handZoom: null,
   ticker: null, heldTimer: null, wakeLock: null, theme: 'auto', themeAt: 0, pick: null, pinnedId: null,
   question: null, asked: new Set(), sent: null, touchAt: 0, kind: '', offered: false, offerOff: false,
   said: [], lastNear: null, iosAskHint: false,
@@ -5877,7 +6010,8 @@ function bindDrive() {
 function openDrive(reason = 'button') {
   const root = $('#drive');
   if (drive.open || !root) return;
-  Object.assign(drive, { open: true, offered: true, theme: loadDriveTheme(), pick: null, pinnedId: null, question: null, sent: null, asked: new Set(), kind: '', kindAt: 0, free: false, pressed: false, flyingUntil: 0, tapped: null, routeOn: loadDriveRouteOn(), passenger: false, said: [], lastNear: null });
+  Object.assign(drive, { open: true, offered: true, theme: loadDriveTheme(), pick: null, pinnedId: null, question: null, sent: null, asked: new Set(), kind: '', kindAt: 0, free: false, pressed: false, flyingUntil: 0, tapped: null, routeOn: loadDriveRouteOn(), passenger: false, said: [], lastNear: null, byHand: false });
+  dropDriveHandZoom();
   hideDriveOffer();
   closeDrawer();
   document.body.classList.add('driving');
@@ -5907,6 +6041,8 @@ function closeDrive() {
   root.hidden = true;
   root.classList.remove('free');
   drive.free = false;
+  drive.byHand = false;
+  dropDriveHandZoom();
   document.body.classList.remove('driving');
   track('drive_close');
   worklog('nav_end', { s: drive.openedAt ? Math.round((Date.now() - drive.openedAt) / 1000) : null });
@@ -5928,20 +6064,23 @@ function initDriveMap() {
   if (drive.map || typeof L === 'undefined') return;
   // The map follows the car and turns with the road, yet a finger or a mouse
   // can move and zoom it as in a navigator (15 Sep 2026: a map that did not
-  // move under the finger read as a screenshot); see loosenDriveMap.
+  // move under the finger read as a screenshot); see loosenDriveMap and
+  // turnDriveGestures.
   drive.map = L.map('driveMap', {
     zoomControl: false, attributionControl: false, boxZoom: false, keyboard: false,
   }).setView([DRIVE_FALLBACK_PLACE.lat, DRIVE_FALLBACK_PLACE.lon], DRIVE_ZOOM);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(drive.map);
+  watchTiles(L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18 }).addTo(drive.map), 'nav');
   drive.line = L.polyline([], { className: 'drive-route', weight: 4, opacity: 0.95, dashArray: '1 10', lineCap: 'round', interactive: false }).addTo(drive.map);
-  drive.map.on('dragstart', loosenDriveMap);
-  drive.map.on('dragend zoomend', () => { if (drive.free) drive.freeUntil = Date.now() + DRIVE_FREE_MS; });
+  drive.turnsUnderFinger = turnDriveGestures(drive.map);
+  drive.map.on('dragstart', () => loosenDriveMap('drag'));
+  drive.map.on('dragend', () => { if (drive.free) drive.freeUntil = Date.now() + DRIVE_FREE_MS; });
+  drive.map.on('zoomend', noteDriveHandZoom);
   drive.map.on('move zoom', placeDriveCar);
   const holder = drive.map.getContainer();
-  // Straightened before Leaflet reads the wheel or the second finger.
-  holder.addEventListener('wheel', loosenDriveMap, { capture: true, passive: true });
-  holder.addEventListener('dblclick', loosenDriveMap, true);
-  holder.addEventListener('touchstart', (event) => { if (event.touches.length > 1) loosenDriveMap(); }, { capture: true, passive: true });
+  // Let go before Leaflet reads the wheel or the second finger.
+  holder.addEventListener('wheel', () => loosenDriveMap('wheel'), { capture: true, passive: true });
+  holder.addEventListener('dblclick', () => loosenDriveMap('double'), true);
+  holder.addEventListener('touchstart', (event) => { if (event.touches.length > 1) loosenDriveMap('fingers'); }, { capture: true, passive: true });
   holder.addEventListener('pointerdown', () => { drive.pressed = true; }, true);
   window.addEventListener('pointerup', () => {
     if (!drive.pressed) return;
@@ -5951,25 +6090,105 @@ function initDriveMap() {
   window.addEventListener('pointercancel', () => { drive.pressed = false; });
 }
 
-// A finger or a mouse took the map off the car. It stays where it was put and
-// turns north up, since Leaflet measures a drag in the map's own axes and a
-// turned map would slide askew under the finger. The panel keeps its first
-// lines; «⌖», a tap on the panel or DRIVE_FREE_MS without a touch bring it back.
-function loosenDriveMap() {
+// A step across the screen, in the axes of the map as it lies turned.
+function driveUnturn(dx, dy) {
+  const angle = ((drive.turned || 0) * Math.PI) / 180;
+  return { x: dx * Math.cos(angle) - dy * Math.sin(angle), y: dx * Math.sin(angle) + dy * Math.cos(angle) };
+}
+
+// A finger on a turned map. Leaflet knows nothing of the turn the holder has in
+// CSS: it measures a drag in the map's own axes, so a turned map slid askew
+// under the finger, slower than the finger, and zoomed about the wrong point.
+// Until 28 Dec 2026 the map was therefore straightened, north up, at the first
+// touch — and everything on screen swung aside under the finger, to swing back
+// eight seconds later (the owner: «при тапании она куда-то вообще в сторону
+// вытаскивает… скидывается и непонятно, куда ехать»; one drive in the work log
+// has thirteen such turns in eight minutes). Now the finger's path is turned
+// into the map's axes instead, and the map stays as the driver saw it.
+// Leaflet is the copy in web/vendor; should another one lack what is patched
+// here, false comes back and the map is straightened at a touch as before.
+function turnDriveGestures(map) {
+  const draggable = map.dragging?._draggable;
+  if (!draggable || typeof draggable._onDown !== 'function' || typeof draggable._onMove !== 'function'
+    || typeof map.mouseEventToContainerPoint !== 'function') return false;
+  const wasOn = map.dragging.enabled();
+  // The listener is put on with the function itself: off with the old one first.
+  if (wasOn) map.dragging.disable();
+  const down = draggable._onDown;
+  const move = draggable._onMove;
+  draggable.options.clickTolerance = DRIVE_TAP_SLIP;
+  draggable._onDown = function turnedDown(event) {
+    down.call(this, event);
+    // Leaflet takes the holder's scale from the box around it, which a turn makes larger.
+    if (this._parentScale) this._parentScale = { x: 1, y: 1 };
+  };
+  draggable._onMove = function turnedMove(event) {
+    const start = this._startPoint;
+    const finger = event.touches ? (event.touches.length === 1 ? event.touches[0] : null) : event;
+    if (!start || !finger) return move.call(this, event);
+    const step = driveUnturn(finger.clientX - start.x, finger.clientY - start.y);
+    const point = { clientX: start.x + step.x, clientY: start.y + step.y };
+    return move.call(this, {
+      type: event.type, target: event.target, srcElement: event.srcElement, timeStamp: event.timeStamp,
+      touches: event.touches ? [point] : undefined, clientX: point.clientX, clientY: point.clientY,
+      preventDefault: () => event.preventDefault(),
+    });
+  };
+  if (wasOn) map.dragging.enable();
+  // Where a finger or the wheel is on the map: the pinch and the wheel zoom about it.
+  map.mouseEventToContainerPoint = function turnedPoint(event) {
+    const box = this.getContainer().getBoundingClientRect();
+    const size = this.getSize();
+    const step = driveUnturn(event.clientX - (box.left + box.width / 2), event.clientY - (box.top + box.height / 2));
+    return L.point(size.x / 2 + step.x, size.y / 2 + step.y);
+  };
+  return true;
+}
+
+// A finger or a mouse took the map off the car. It stays where it was put, and
+// as it lay: turned with the road. The panel keeps its first lines; «⌖», a tap
+// on the panel or DRIVE_FREE_MS without a touch bring it back. `why` is for
+// the work log: a drag, the wheel, two fingers or a double tap.
+function loosenDriveMap(why = 'drag') {
   if (!drive.open || !drive.map) return;
   drive.freeUntil = Date.now() + DRIVE_FREE_MS;
+  if (why !== 'drag') drive.byHand = true;
   if (drive.free) return;
   drive.free = true;
-  worklog('map_free');
+  worklog('map_free', { why });
   $('#drive').classList.add('free');
-  // The nearest whole turn: north up without a spin back the long way later.
-  const straight = Math.round(drive.rotation / 360) * 360;
-  const holder = $('#driveMap');
-  holder.style.transform = `rotate(${-straight}deg)`;
-  holder.style.setProperty('--drive-turn', `${straight}deg`);
-  drive.turned = straight;
+  if (!drive.turnsUnderFinger) {
+    // The nearest whole turn: north up without a spin back the long way later.
+    const straight = Math.round(drive.rotation / 360) * 360;
+    const holder = $('#driveMap');
+    holder.style.transform = `rotate(${-straight}deg)`;
+    holder.style.setProperty('--drive-turn', `${straight}deg`);
+    drive.turned = straight;
+  }
   $('#driveEdge').hidden = true;
   placeDriveCar();
+}
+
+// The scale the hand chose: it is kept when the map goes back to the car, so
+// the map does not «скидывается» to the app's own scale at once. Only the
+// wheel, two fingers and a double tap count; a drag changes no scale.
+function noteDriveHandZoom() {
+  if (!drive.free || !drive.byHand || !drive.map) return;
+  drive.freeUntil = Date.now() + DRIVE_FREE_MS;
+  drive.handZoom = { zoom: drive.map.getZoom(), until: Date.now() + DRIVE_HAND_ZOOM_MS };
+  $('#drive').classList.add('scaled');
+}
+
+function driveHandZoom(now = Date.now()) {
+  if (!drive.handZoom) return null;
+  if (now < drive.handZoom.until) return drive.handZoom.zoom;
+  dropDriveHandZoom();
+  return null;
+}
+
+function dropDriveHandZoom() {
+  drive.handZoom = null;
+  $('#drive')?.classList.remove('scaled');
 }
 
 function driveStartsFirst() {
@@ -6006,6 +6225,8 @@ function tapDriveStation(id) {
 function followDriveMap(why = 'auto') {
   if (!drive.free) return;
   drive.free = false;
+  drive.byHand = false;
+  drive.zoom = driveHandZoom() ?? drive.zoom;
   worklog('recenter', { why });
   drive.pressed = false;
   $('#drive').classList.remove('free');
@@ -6032,8 +6253,13 @@ function placeDriveCar() {
   const holder = $('#driveMap');
   if (!drive.free || !place || !drive.map || !car || !holder) return;
   const point = drive.map.latLngToContainerPoint([place.lat, place.lon]);
-  car.style.left = `${Math.round(holder.offsetLeft + point.x)}px`;
-  car.style.top = `${Math.round(holder.offsetTop + point.y)}px`;
+  const size = drive.map.getSize();
+  // The map lies turned about its centre: the point turns with it.
+  const angle = (-(drive.turned || 0) * Math.PI) / 180;
+  const dx = point.x - size.x / 2;
+  const dy = point.y - size.y / 2;
+  car.style.left = `${Math.round(holder.offsetLeft + size.x / 2 + dx * Math.cos(angle) - dy * Math.sin(angle))}px`;
+  car.style.top = `${Math.round(holder.offsetTop + size.y / 2 + dx * Math.sin(angle) + dy * Math.cos(angle))}px`;
 }
 
 // A card only one feed lists, with nothing fresh to say for the grade. On
@@ -6858,16 +7084,16 @@ function paintDriveMap(view) {
   drive.place = view.phone;
   if (drive.free) {
     // Moved by hand: the map stays put and the car and pins move on it, the
-    // arrow turned to the heading on a map that now has north up.
+    // arrow turned to the heading on a map that keeps the turn it had.
     const car = $('#driveCar');
     car.classList.toggle('unknown', view.heading == null);
-    car.style.rotate = view.heading == null ? '' : `${Math.round(view.heading)}deg`;
+    car.style.rotate = view.heading == null ? '' : `${Math.round(view.heading - (drive.turned || 0))}deg`;
     placeDriveCar();
     paintDriveLine(view);
     paintDrivePins(view);
     return;
   }
-  drive.zoom = driveZoom(view);
+  drive.zoom = driveHandZoom() ?? driveZoom(view);
   const moved = !drive.center || drive.center.lat !== view.phone.lat || drive.center.lon !== view.phone.lon;
   if ((moved || map.getZoom() !== drive.zoom) && Date.now() >= drive.flyingUntil) {
     // From fix to fix the map glides, as in a navigator, rather than jumping.
@@ -7124,7 +7350,14 @@ function onDriveTap(event) {
     // The list's «Что делать», over the navigator.
     showLocationHelp();
   } else if (action === 'recenter') {
-    followDriveMap('button');
+    // «⌖» on a map already with the car lets go of the scale set by hand.
+    if (drive.free) {
+      followDriveMap('button');
+    } else if (drive.handZoom) {
+      dropDriveHandZoom();
+      worklog('recenter', { why: 'scale' });
+      renderDrive({ force: true });
+    }
   } else if (action === 'card') {
     openStation(station);
   } else if (action === 'route') {
@@ -7779,14 +8012,22 @@ window.addEventListener('pageshow', (event) => {
 if ('serviceWorker' in navigator) {
   // The worker calls skipWaiting, so a new one takes control immediately — but
   // the page keeps running the code it already parsed until it is reloaded.
-  // Only for a worker that replaces another: the very first one takes over a
-  // page that already runs the newest code, and reloading it a second after it
-  // opened is how an iPhone was left with a white screen (17 Sep 2026).
-  let reloading = !navigator.serviceWorker.controller;
+  // A worker that replaces another used to reload the page at once. Yet any
+  // change to sw.js comes with a new build, and a new build already reloads the
+  // page — once it has settled, and never over the navigator (reloadForNewBuild)
+  // — while an iPhone also swaps the worker of a home-screen app left unopened
+  // for a week or two, with the very same code in it. That reload came a second
+  // after the map was drawn and blanked it (work log, 14 and 27 Dec 2026: both
+  // launches after a pause). So a new worker now only makes the app look for a
+  // new build. The very first worker takes over a page that already runs the
+  // newest code, and changes nothing (17 Sep 2026).
+  let hadWorker = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading) return;
-    reloading = true;
-    reloadOnce('worker');
+    if (hadWorker) {
+      worklog('worker_new');
+      pollForNewSnapshot();
+    }
+    hadWorker = true;
   });
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').then((registration) => {
