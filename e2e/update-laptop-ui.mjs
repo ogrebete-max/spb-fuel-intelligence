@@ -135,17 +135,21 @@ async function run(label, browserType, device) {
   // iPhone does that to a home-screen app left alone for a week or two, and the
   // page used to reload a second after it opened (work log, 14 and 27 Dec 2026).
   if (controlled) {
-    let swapLoads = 0;
-    slow.on('load', () => { swapLoads += 1; });
+    // The reload onto build-d is over first: its own «load» may still be on the way.
+    await slow.waitForLoadState('load');
     await slow.waitForSelector('.station-card', { timeout: 30000 });
     await aMinuteLater(slow);
-    await slow.evaluate(() => { navigator.serviceWorker.addEventListener('controllerchange', () => { window.workerSwapped = true; }); });
+    await slow.evaluate(() => {
+      window.samePage = true;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { sessionStorage.setItem('test-worker-swapped', '1'); });
+    });
     workerSalt = `swapped-${Date.now()}`;
     await slow.evaluate(() => navigator.serviceWorker.getRegistration().then((registration) => registration.update()).then(() => true));
-    const swapped = await becomes(slow, () => window.workerSwapped === true, null, 20000);
+    const swapped = await becomes(slow, () => sessionStorage.getItem('test-worker-swapped') === '1', null, 20000);
     await slow.waitForTimeout(3000);
-    check(`a worker swapped under the open app (${swapped}) leaves the page as it is (${swapLoads} more loads)`,
-      swapped && swapLoads === 0 && await slow.evaluate(() => !!document.querySelector('.station-card')));
+    const after = await slow.evaluate(() => ({ same: window.samePage === true, reloaded: !!sessionStorage.getItem('spbfi-auto-reload-at'), cards: !!document.querySelector('.station-card') }));
+    check(`a worker swapped under the open app (${swapped}) leaves the page as it is (${JSON.stringify(after)})`,
+      swapped && after.same && !after.reloaded && after.cards);
     workerSalt = '';
   }
 
