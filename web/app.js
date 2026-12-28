@@ -30,7 +30,54 @@ const KIND_LABELS = {
   catalog_price: 'каталожная цена', catalog_fuel: 'ассортимент', catalog_or_stale: 'каталог/устаревшее',
 };
 
+// The network a driver keeps to (28 Dec 2026). The owner: «хочу выбрать Лукойл,
+// так Лукойл, Тебойл, так Тебойл, Газпромнефть, так Газпромнефть… и смотреть
+// наличие на них бензина». Feeds spell one network several ways («Лукойл»,
+// «LUKOIL», «ЛУКОЙЛ»), and only spellings are folded here, never owners:
+// Teboil is Lukoil's and still another sign over the road, and a bare «Газпром»
+// may be the gas company's own station. A name of two networks goes to the
+// first in this order. Everything else is «Другие сети».
+const NETWORK_STORE = 'spbfi-network-v1';
+const NETWORK_OTHER = 'other';
+const NETWORKS = [
+  { key: 'teboil', name: 'Teboil', spelt: /teboil|тебо[йи]л/i },
+  { key: 'lukoil', name: 'Лукойл', spelt: /лукойл|lukoil/i },
+  { key: 'gpn', name: 'Газпромнефть', spelt: /газпром\s*-?\s*нефть|gazprom\s*-?\s*neft/i },
+  { key: 'rosneft', name: 'Роснефть', spelt: /роснефть|rosneft/i },
+  { key: 'tatneft', name: 'Татнефть', spelt: /татнефт|tatneft/i },
+  { key: 'kirishi', name: 'Киришиавтосервис', spelt: /кириши\s*авто\s*сервис/i },
+  { key: 'surgut', name: 'Сургутнефтегаз', spelt: /сургутнефтегаз/i },
+  { key: 'deko', name: 'Deko', spelt: /^(deko|деко)(?![a-zа-яё])/i },
+];
+
+function networkKey(name) {
+  const text = String(name || '');
+  return NETWORKS.find((network) => network.spelt.test(text))?.key || NETWORK_OTHER;
+}
+
+function networkName(key) {
+  if (key === NETWORK_OTHER) return 'Другие сети';
+  return NETWORKS.find((network) => network.key === key)?.name || '';
+}
+
+function knownNetwork(key) {
+  return key === NETWORK_OTHER || NETWORKS.some((network) => network.key === key);
+}
+
+function loadNetworkChoice() {
+  try {
+    const key = localStorage.getItem(NETWORK_STORE);
+    return knownNetwork(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
 const state = {
+  // network: the one network to show, or null for all of them. hereStations:
+  // with a network chosen, the stations of other networks right where the phone
+  // is, so that «Вы у АЗС» and a mark work at any station (loadOtherNetworksHere).
+  network: loadNetworkChoice(), hereStations: [], listLoaded: false,
   grade: 'AI95', area: 'all', view: 'list', search: '', sort: 'go',
   status: null, timeline: null, location: null, bbox: null, meta: null, stations: [], visible: 0, map: null, meLayer: null,
   markers: null, request: 0,
@@ -172,6 +219,7 @@ async function staticApi(path) {
   const statuses = new Set((p.get('status') || '').split(',').filter(Boolean));
   const timeline = p.get('timeline');
   const area = p.get('area') || 'all';
+  const network = knownNetwork(p.get('network')) ? p.get('network') : null;
   const query = (p.get('q') || '').trim().toLocaleLowerCase();
   const bbox = (p.get('bbox') || '').split(',').map(Number);
   const hasBbox = bbox.length === 4 && bbox.every(Number.isFinite);
@@ -191,6 +239,7 @@ async function staticApi(path) {
     expireGrade(station.grade, elapsed);
     const location = station.location;
     if (!staticInArea(station, area)) continue;
+    if (network && networkKey(station.network) !== network) continue;
     if (query && !`${station.network} ${station.address}`.toLocaleLowerCase().includes(query)) continue;
     if (hasBbox && !(bbox[0] <= location.lon && location.lon <= bbox[2] && bbox[1] <= location.lat && location.lat <= bbox[3])) continue;
     if (center) station.distance_km = Math.round(haversineKm(center, location) * 100) / 100;
@@ -209,13 +258,20 @@ async function staticApi(path) {
     // that can currently serve this grade, not the closest station of any kind.
     if (sort === 'nearest_available' && center) return (SERVES_NOW[a.grade.status] - SERVES_NOW[b.grade.status]) || (a.distance_km - b.distance_km);
     if (sort === 'freshness') return (a.grade.age_seconds ?? Number.MAX_SAFE_INTEGER) - (b.grade.age_seconds ?? Number.MAX_SAFE_INTEGER);
-    if (sort === 'price') return (a.grade.price_rub ?? Number.MAX_SAFE_INTEGER) - (b.grade.price_rub ?? Number.MAX_SAFE_INTEGER);
+    // The cheapest first among the stations that sell the grade now. A price where
+    // nobody knows, and all the more where there is none, comes after them; of
+    // equal prices the nearer one wins.
+    if (sort === 'price') {
+      return (SERVES_NOW[a.grade.status] - SERVES_NOW[b.grade.status])
+        || ((a.grade.price_rub ?? Number.MAX_SAFE_INTEGER) - (b.grade.price_rub ?? Number.MAX_SAFE_INTEGER))
+        || ((a.distance_km ?? 0) - (b.distance_km ?? 0));
+    }
     if (sort === 'appeared') return Number(b.grade.timeline?.appeared_recent) - Number(a.grade.timeline?.appeared_recent);
     return (STATUS_PRIORITY[a.grade.status] - STATUS_PRIORITY[b.grade.status]) || ((a.grade.age_seconds ?? Number.MAX_SAFE_INTEGER) - (b.grade.age_seconds ?? Number.MAX_SAFE_INTEGER));
   });
   const offset = Number(p.get('offset') || 0);
   const limit = Number(p.get('limit') || 250);
-  return { grade, total: list.length, offset, limit, status_counts: statusCounts, timeline_counts: { appeared }, stations: list.slice(offset, offset + limit) };
+  return { grade, network, total: list.length, offset, limit, status_counts: statusCounts, timeline_counts: { appeared }, stations: list.slice(offset, offset + limit) };
 }
 
 // A published snapshot keeps ageing in the reader's browser.  Each answer
@@ -574,6 +630,7 @@ function bindControls() {
     else if (event.target.closest('#mapLocate')) locateOnMap();
   });
   bindDrive();
+  bindNetworkChoice();
   $('.location-row .segmented').addEventListener('click', (event) => {
     const button = event.target.closest('[data-area]');
     if (!button) return;
@@ -957,7 +1014,10 @@ function renderSearchContext({ waitingAccuracy = null } = {}) {
       : '';
     context.innerHTML = `<strong>Рядом с вами</strong> · ближайшие сверху${fresh}${precision} <button type="button" data-clear-scope>Весь город</button>${coarse}`;
   } else if (state.searchScope === 'far') {
-    context.innerHTML = `<strong>В ${RADIUS_LADDER[RADIUS_LADDER.length - 1]} км от вас АЗС нет</strong> · приложение знает заправки Петербурга и Ленобласти, показываем все, ближайшие сверху <button type="button" data-clear-scope>Весь город</button>`;
+    // With one network chosen the same emptiness means only that this network is far.
+    context.innerHTML = state.network
+      ? `<strong>В ${RADIUS_LADDER[RADIUS_LADDER.length - 1]} км от вас нет заправок ${escapeHtml(networkPhrase())}</strong> · показываем все такие, ближайшие сверху <button type="button" data-clear-scope>Весь город</button>`
+      : `<strong>В ${RADIUS_LADDER[RADIUS_LADDER.length - 1]} км от вас АЗС нет</strong> · приложение знает заправки Петербурга и Ленобласти, показываем все, ближайшие сверху <button type="button" data-clear-scope>Весь город</button>`;
   } else if (state.searchScope === 'map') {
     context.innerHTML = `<strong>${escapeHtml(state.searchLabel)}</strong> <button type="button" data-clear-scope>Сбросить</button>`;
   } else if (state.search.trim()) {
@@ -1430,6 +1490,7 @@ async function loadStations({ silent = false } = {}) {
   }
   const params = new URLSearchParams({ grade: state.grade, area: state.area, sort: state.sort, limit: '500' });
   if (state.search.trim()) params.set('q', state.search.trim());
+  if (state.network) params.set('network', state.network);
   if (state.status) params.set('status', state.status);
   if (state.timeline) params.set('timeline', state.timeline);
   if (state.location) {
@@ -1441,8 +1502,16 @@ async function loadStations({ silent = false } = {}) {
   try {
     const data = await api(`/api/stations?${params}`);
     if (requestId !== state.request) return;
+    // The local server does not know the parameter and answers with every
+    // network; the published site (staticApi) says which one it kept.
+    if (state.network && data.network !== state.network) {
+      data.stations = data.stations.filter(networkChosen);
+      data.total = data.stations.length;
+    }
     state.stations = data.stations;
+    state.listLoaded = true;
     rememberFoldedIds(data.stations);
+    loadOtherNetworksHere(requestId);
     state.total = Number(data.total || 0);
     $('#resultCount').textContent = data.total.toLocaleString('ru-RU');
     $('#resultNoun').textContent = `${plural(data.total, 'карточка', 'карточки', 'карточек')} АЗС`;
@@ -1461,11 +1530,215 @@ async function loadStations({ silent = false } = {}) {
   }
 }
 
+// «₽ Дешевле»: the cheapest around, one touch away instead of the sixth line of
+// the sorting list. With no shortage the price is what one station has over
+// another (28 Dec 2026). A second touch gives the order that was there before.
+function cheapChip() {
+  return `<button class="status-chip cheap-filter ${state.sort === 'price' ? 'active' : ''}" style="--status-color:#0d5a43" data-cheap="1" aria-pressed="${state.sort === 'price'}">₽ Дешевле</button>`;
+}
+
+function toggleCheapest() {
+  const cheap = state.sort !== 'price';
+  if (cheap) state.sortBefore = state.sort;
+  state.sort = cheap ? 'price' : state.sortBefore || (state.location ? 'nearest_available' : 'go');
+  $('#sortSelect').value = state.sort;
+  leaveOwnOnly();
+  track('sort_change', { filter: state.sort });
+  loadStations();
+}
+
+function networkChosen(station) {
+  return !state.network || networkKey(station?.network) === state.network;
+}
+
+// «сети «Лукойл»», «других сетей»: after «заправки …», «нет заправок …».
+function networkPhrase() {
+  return state.network === NETWORK_OTHER ? 'других сетей' : `сети «${networkName(state.network)}»`;
+}
+
+// A station by its id: one on the list or, with a network chosen, one of
+// another network right where the phone is.
+function listedStation(id) {
+  return state.stations.find((item) => item.id === id) || state.hereStations.find((item) => item.id === id);
+}
+
+// With a network chosen the list holds that network alone, and the navigator
+// and «Вы у АЗС» read the list. A driver still stands at whatever station is
+// there, so the other networks' stations within a kilometre of the phone are
+// kept aside: only for «Вы у АЗС», «Вы на АЗС» and the mark made there.
+const HERE_OTHERS_KM = 1;
+
+async function loadOtherNetworksHere(requestId) {
+  const phone = state.network ? drivePhone() : null;
+  if (!phone) {
+    state.hereStations = [];
+    return;
+  }
+  try {
+    const params = new URLSearchParams({ grade: state.grade, area: 'all', sort: 'distance', limit: '40', lat: phone.lat, lon: phone.lon, radius_km: String(HERE_OTHERS_KM) });
+    const data = await api(`/api/stations?${params}`);
+    if (requestId !== state.request || !state.network) return;
+    state.hereStations = (data.stations || []).filter((station) => !networkChosen(station));
+    rememberFoldedIds(state.hereStations);
+    renderHerePanel();
+    renderDrive();
+  } catch {
+    // «Вы у АЗС» then knows the chosen network alone, as the list does.
+  }
+}
+
+// One network or all of them, for the list, the map and the navigator alike.
+function chooseNetwork(key) {
+  const next = knownNetwork(key) ? key : null;
+  if (next === state.network) return;
+  state.network = next;
+  try {
+    if (next) localStorage.setItem(NETWORK_STORE, next);
+    else localStorage.removeItem(NETWORK_STORE);
+  } catch {
+    // The choice then lasts until the app is closed.
+  }
+  state.hereStations = [];
+  // A status chip picked among all networks may have nothing in this one.
+  state.status = null;
+  state.timeline = null;
+  leaveOwnOnly();
+  hideMapCard({ repaint: false });
+  paintNetworkChoice();
+  worklog('network', { key: next || 'all' });
+  // «Рядом» widens its radius until there is something to choose from, and a
+  // small network may have nothing within the first five kilometres.
+  if (state.location && ['device', 'far'].includes(state.searchScope)) {
+    state.searchScope = 'device';
+    state.radiusKm = RADIUS_LADDER[0];
+    loadStationsWideningRadius();
+  } else {
+    loadStations();
+  }
+  showNetworkOnMap();
+  renderMarkers();
+  renderDrive({ force: true });
+}
+
+// Close in, the chosen network may have no station in sight, and a map without
+// a pin reads as a broken one. The map then steps back, about the same centre,
+// until the nearest few are in sight; it never comes closer and never moves aside.
+const NETWORK_IN_SIGHT = 3;
+
+function showNetworkOnMap() {
+  if (!state.network || !mapScreenOn() || !state.map || state.mapStationsGrade !== state.grade) return;
+  const size = state.map.getSize();
+  if (!size.x || !size.y) return;
+  const centre = state.map.getCenter();
+  const places = state.mapStations.filter((station) => station.location && networkChosen(station)).map((station) => [station.location.lat, station.location.lon]);
+  const wanted = Math.min(NETWORK_IN_SIGHT, places.length);
+  // Clear of what lies over the map at the top and at the bottom.
+  const inSight = (zoom) => {
+    const middle = state.map.project(centre, zoom);
+    return places.filter((place) => {
+      const point = state.map.project(place, zoom).subtract(middle);
+      return Math.abs(point.x) < size.x / 2 - 24 && point.y > 90 - size.y / 2 && point.y < size.y / 2 - 150;
+    }).length;
+  };
+  let zoom = state.map.getZoom();
+  while (zoom > 9 && inSight(zoom) < wanted) zoom -= 1;
+  if (zoom < state.map.getZoom()) state.map.setView(centre, zoom);
+}
+
+// The buttons that say which network is shown: in the list's panel, on the
+// phone's map and on the navigator. Each has «✕» beside it to show all again.
+function paintNetworkChoice() {
+  const name = state.network ? networkName(state.network) : '';
+  const set = (selector, text) => {
+    const button = $(selector);
+    if (!button) return;
+    if (button.textContent !== text) button.textContent = text;
+    button.classList.toggle('chosen', !!state.network);
+  };
+  set('#networkButton', state.network ? `Заправки: только ${name} ▾` : 'Заправки: все сети ▾');
+  set('#mapNetwork', state.network ? `⛽ ${name}` : '⛽ Все сети');
+  ['#networkReset', '#mapNetworkReset'].forEach((selector) => {
+    const reset = $(selector);
+    if (reset) reset.hidden = !state.network;
+  });
+  const pill = $('#driveNetwork');
+  if (pill) {
+    pill.hidden = !state.network;
+    const text = `${name} ✕`;
+    if (state.network && pill.textContent !== text) pill.textContent = text;
+  }
+}
+
+// How many stations each network has for the chosen grade, and at how many of
+// them the grade is on sale now.
+async function networkCounts() {
+  const data = await api(`/api/stations?grade=${state.grade}&area=all&sort=status&limit=5000`);
+  const counts = new Map();
+  const add = (key, station) => {
+    const row = counts.get(key) || { total: 0, serving: 0 };
+    row.total += 1;
+    if (SERVES_NOW[station.grade?.status] === 0) row.serving += 1;
+    counts.set(key, row);
+  };
+  (data.stations || []).forEach((station) => {
+    add('', station);
+    add(networkKey(station.network), station);
+  });
+  return counts;
+}
+
+async function showNetworkChoice() {
+  const label = GRADE_LABELS[state.grade];
+  const row = (key, name, count) => {
+    const on = (state.network || '') === key;
+    const note = !count ? '' : count.serving
+      ? `${count.total} АЗС · ${label} есть на ${count.serving}`
+      : `${count.total} АЗС · свежих ответов «есть» нет`;
+    return `<button type="button" class="network-option${on ? ' on' : ''}" data-network="${key}" aria-pressed="${on}"><b>${escapeHtml(name)}</b><small>${escapeHtml(note)}</small></button>`;
+  };
+  const draw = (counts) => {
+    const named = NETWORKS.map((network) => ({ ...network, count: counts?.get(network.key) }))
+      // A network that left the data is offered only while it is the one chosen.
+      .filter((network) => !counts || network.count || network.key === state.network)
+      .sort((a, b) => (b.count?.total || 0) - (a.count?.total || 0));
+    return `<h2>Какие заправки показывать</h2>
+      <p class="drawer-address">Одна сеть или все. Выбор действует в списке, на карте и в навигаторе, пока вы его не смените.</p>
+      <div class="network-list" id="networkList">
+        ${row('', 'Все сети', counts?.get(''))}
+        ${named.map((network) => row(network.key, network.name, network.count)).join('')}
+        ${row(NETWORK_OTHER, 'Другие сети', counts?.get(NETWORK_OTHER))}
+      </div>`;
+  };
+  const bind = () => $('#networkList')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-network]');
+    if (!button) return;
+    closeDrawer();
+    chooseNetwork(button.dataset.network || null);
+  });
+  openDrawer(draw(null));
+  bind();
+  try {
+    const counts = await networkCounts();
+    // Only if the drawer still shows this list.
+    if (!$('#networkList') || !$('#detailDrawer').classList.contains('open')) return;
+    $('#drawerContent').innerHTML = draw(counts);
+    bind();
+  } catch {
+    // The names alone are enough to choose by.
+  }
+}
+
+function bindNetworkChoice() {
+  ['#networkButton', '#mapNetwork'].forEach((selector) => $(selector)?.addEventListener('click', showNetworkChoice));
+  ['#networkReset', '#mapNetworkReset'].forEach((selector) => $(selector)?.addEventListener('click', () => chooseNetwork(null)));
+  paintNetworkChoice();
+}
+
 function renderStatusStrip(counts, timelineCounts = {}) {
   const strip = $('#statusStrip');
   const appeared = timelineCounts.appeared || 0;
   const temporalChip = `<button class="status-chip timeline-filter ${state.timeline === 'appeared' ? 'active' : ''}" style="--status-color:#0d5a43" data-timeline="appeared" ${appeared ? '' : 'disabled'}>✦ Появилось недавно · ${appeared}</button>`;
-  strip.innerHTML = ownChip() + temporalChip + Object.entries(STATUS).map(([key, item]) => {
+  strip.innerHTML = ownChip() + cheapChip() + temporalChip + Object.entries(STATUS).map(([key, item]) => {
     const count = counts[key] || 0;
     // A chip reading "· 0" must not be clickable: selecting it empties the
     // list and looks exactly like a broken page.
@@ -1475,6 +1748,10 @@ function renderStatusStrip(counts, timelineCounts = {}) {
   strip.onclick = (event) => {
     if (event.target.closest('[data-own]')) {
       toggleOwnOnly();
+      return;
+    }
+    if (event.target.closest('[data-cheap]')) {
+      toggleCheapest();
       return;
     }
     const temporal = event.target.closest('[data-timeline]');
@@ -1672,6 +1949,10 @@ function factsFor(station) {
   return advice.summary || (grade.status === 'NO_FRESH_DATA' ? 'нет свежего сигнала по этой марке' : '');
 }
 
+function priceText(grade) {
+  return grade?.price_rub == null ? '' : `${grade.price_rub.toFixed(2).replace('.', ',')} ₽`;
+}
+
 function metaFor(station) {
   const grade = station.grade;
   const votes = (grade.votes || []).length;
@@ -1681,11 +1962,9 @@ function metaFor(station) {
   // minutes old just because we polled it a minute ago.
   parts.push(grade.source_note || (grade.undated_only ? 'источник не сообщает времени' : formatAge(grade.age_seconds)));
   if (grade.price_rub != null) {
+    // The price itself stands at the top of the card (priceText).
     const sources = grade.price_sources ?? 0;
-    const value = `${grade.price_rub.toFixed(2).replace('.', ',')} ₽/л`;
-    parts.push(sources >= 2
-      ? `${GRADE_LABELS[state.grade]} ${value} по ${sources} ${plural(sources, 'источнику', 'источникам', 'источникам')}`
-      : `${GRADE_LABELS[state.grade]} ${value} — цена не подтверждена`);
+    parts.push(sources >= 2 ? `цена по ${sources} ${plural(sources, 'источнику', 'источникам', 'источникам')}` : 'цена не подтверждена');
   }
   return parts.join(' · ');
 }
@@ -1723,6 +2002,15 @@ function resetFilters() {
   state.searchScope = null;
   state.searchLabel = null;
   state.sort = 'status';
+  // The chosen network is a filter like the rest.
+  if (state.network) {
+    state.network = null;
+    state.hereStations = [];
+    try { localStorage.removeItem(NETWORK_STORE); } catch { /* it is gone for this visit all the same */ }
+    hideMapCard({ repaint: false });
+    paintNetworkChoice();
+    worklog('network', { key: 'all' });
+  }
   $('#searchInput').value = '';
   $('#sortSelect').value = 'status';
   $$('[data-area]').forEach((item) => item.classList.toggle('active', item.dataset.area === 'all'));
@@ -1754,7 +2042,7 @@ function loadMarks() {
 }
 
 function saveMark(stationId, grade, seen, queue = null, { render = true, notify = true, summary = '', blindSpot = false, share = true } = {}) {
-  const station = state.stationDetails[stationId] || state.stations.find((item) => item.id === stationId);
+  const station = state.stationDetails[stationId] || listedStation(stationId);
   const onSite = !!(state.location && station?.location && haversineKm(state.location, station.location) <= 0.5);
   track('report_sent', { station: stationId, grade, seen, queue, reason: onSite ? 'on_site' : 'remote', zone: analytics.zoneFor(station?.location) });
   if (onSite) track('report_outcome', { ...analytics.predictionFields(station, grade), seen, queue, reason: 'on_site' });
@@ -1829,7 +2117,7 @@ function shareMark(stationId, grade, seen, queue = null, options = {}) {
 function shareLook(stationId, looks, queue = null, { notify = true, summary = '', blindSpot = false } = {}) {
   const endpoint = window.SPBFI_REPORT_ENDPOINT;
   if (!endpoint || !looks.length) return Promise.resolve('kept');
-  const known = state.stations.find((item) => item.id === stationId) || state.stationInfo[stationId];
+  const known = listedStation(stationId) || state.stationInfo[stationId];
   const place = known?.location || (known?.lat != null ? { lat: known.lat, lon: known.lon } : null);
   const common = {
     station: stationId, who: myId(), lat: place?.lat, lon: place?.lon,
@@ -2156,7 +2444,7 @@ async function pollGroupMarks() {
 // reported station is enough.
 async function stationInfo(id) {
   if (state.stationInfo[id]) return state.stationInfo[id];
-  let local = state.stations.find((item) => item.id === id);
+  let local = listedStation(id);
   // The whole grade is already in memory once the list has loaded: «👁 Свои»
   // for a day names stations far outside the list, and a card each would cost
   // a download per station.
@@ -2960,7 +3248,8 @@ async function renderOwnList() {
   });
   const earlier = placed.filter((entry) => entry.tier.key === 'stale').sort((a, b) => b.latest - a.latest);
   const stations = (count) => `${count} ${plural(count, 'АЗС', 'АЗС', 'АЗС')}`;
-  const back = `<div class="own-bar"><span>${escapeHtml(ownTally())}</span><button type="button" class="own-back" data-own-back>Показать все АЗС</button></div>`;
+  // «Свои» is a view of its own: the chosen network does not cut it, and it says so.
+  const back = `<div class="own-bar"><span>${escapeHtml(ownTally())}${state.network ? ' · по всем сетям' : ''}</span><button type="button" class="own-back" data-own-back>Показать все АЗС</button></div>`;
   const head = recent.length
     ? '<p class="own-head">Свежие — до полутора часов</p>'
     : '<p class="own-head quiet">Свежих отметок нет: за полтора часа свои ничего не отмечали</p>';
@@ -3113,7 +3402,7 @@ function voteTargets(stationId) {
 function stationPlace(stationId) {
   const info = state.stationInfo[stationId];
   if (info?.lat != null) return { lat: Number(info.lat), lon: Number(info.lon) };
-  const local = state.stations.find((item) => item.id === stationId);
+  const local = listedStation(stationId);
   return local?.location ? { lat: Number(local.location.lat), lon: Number(local.location.lon) } : null;
 }
 
@@ -4949,7 +5238,7 @@ function bindMarkButtons(root) {
       const what = `${GRADE_LABELS[state.grade]} ${seen ? 'есть' : 'нет'}`;
       if (row) row.innerHTML = `<span class="mark-sent">⏳ Отправляю своим: ${escapeHtml(what)}…</span>`;
       const line = row?.querySelector('.mark-sent');
-      const station = state.stations.find((item) => item.id === button.dataset.markStation);
+      const station = listedStation(button.dataset.markStation);
       saveMark(button.dataset.markStation, state.grade, seen, null, { blindSpot: ['NO_FRESH_DATA', 'CONFLICT'].includes(station?.grade?.status) })
         .then((outcome) => showSendOutcome(line, outcome, what, 'Они увидят это сразу.'));
     });
@@ -4983,11 +5272,13 @@ function renderHerePanel() {
   if (!panel) return;
   // Every fix lands here while the phone stands at the pump.
   if (holdRedraw(renderHerePanel)) return;
-  if (!state.location || !state.stations.length || effectiveAccuracy() > ROUGH_METRES) {
+  // With a network chosen, the station the phone stands at may be another's.
+  const around = state.hereStations.length ? [...state.stations, ...state.hereStations] : state.stations;
+  if (!state.location || !around.length || effectiveAccuracy() > ROUGH_METRES) {
     panel.hidden = true;
     return;
   }
-  const nearest = state.stations
+  const nearest = around
     .filter((item) => item.location)
     .map((item) => ({ item, km: liveDistanceKm(item) }))
     .sort((a, b) => a.km - b.km)[0];
@@ -5059,6 +5350,10 @@ function phonePlace() {
 function nearbyPlaces() {
   const places = new Map();
   state.stations.forEach((station) => {
+    if (station.location) places.set(station.id, station.location);
+  });
+  // With a network chosen: the other networks' stations right here.
+  state.hereStations.forEach((station) => {
     if (station.location) places.set(station.id, station.location);
   });
   if (state.ownOnly) {
@@ -5188,6 +5483,7 @@ function renderStations({ append = false } = {}) {
     const active = [];
     if (state.searchScope === 'map') active.push('выбранная область карты');
     if (state.searchScope === 'place' || state.searchScope === 'device') active.push(`радиус ${state.radiusKm} км`);
+    if (state.network) active.push(`только заправки ${networkPhrase()}`);
     if (state.search.trim()) active.push(`поиск «${state.search.trim()}»`);
     if (state.status) active.push(`статус «${STATUS[state.status].short}»`);
     if (state.timeline) active.push('только недавно появившиеся');
@@ -5218,6 +5514,10 @@ function renderStations({ append = false } = {}) {
     card.style.setProperty('--status-color', DECISION_TONE[advice.decision] || STATUS[grade.status].color);
     node.querySelector('.network').textContent = displayNetwork(station.network);
     node.querySelector('.address').textContent = shortAddress(station.address);
+    const price = node.querySelector('.price');
+    price.textContent = priceText(grade);
+    // One feed's word alone is shown paler; «цена не подтверждена» is said below.
+    price.classList.toggle('unsure', (grade.price_sources ?? 0) < 2);
     node.querySelector('.grade-chips').innerHTML = gradeChips(station);
     node.querySelector('.verdict-text').textContent = advice.label || STATUS[grade.status].short;
     node.querySelector('.verdict-dot').style.background = RISK_TONE[advice.risk] || '#8a9691';
@@ -5234,7 +5534,7 @@ function renderStations({ append = false } = {}) {
     const facts = factsFor(station);
     // "Держится 1 мин" is good news and a warning at once; the warning has to
     // be on the card, not hidden in the drawer.
-    const caution = advice.caution ? ` ${advice.caution}` : '';
+    const caution = advice.caution ? `${facts ? '. ' : ''}${advice.caution}` : '';
     node.querySelector('.facts').textContent = facts + caution;
     node.querySelector('.meta-line').textContent = metaFor(station);
     const witness = eyewitnessLine(grade, station.id);
@@ -5443,7 +5743,9 @@ function pinLabel(station) {
   const queue = station.grade.queue?.label ? `<em>очередь: ${escapeHtml(station.grade.queue.label)}</em>` : '';
   const witness = eyewitnessLine(station.grade, station.id);
   const eye = witness ? `<em class="pin-eye ${witness.tone}">👁 свои: ${witness.tone === 'yes' ? 'есть' : 'нет'}</em>` : '';
-  return `<span class="pin-label"><b>${escapeHtml(shortNetwork(station.network))}</b><span class="pin-grades">${grades}</span>${eye || queue}</span>`;
+  // A price beside a struck-out grade would call a driver to an empty station.
+  const price = SERVES_NOW[station.grade.status] === 3 ? '' : priceText(station.grade);
+  return `<span class="pin-label"><b>${escapeHtml(shortNetwork(station.network))}${price ? ` · ${escapeHtml(price)}` : ''}</b><span class="pin-grades">${grades}</span>${eye || queue}</span>`;
 }
 
 // With fewer stations answering than this, the map screen shows every station from afar.
@@ -5481,19 +5783,21 @@ function renderMarkers() {
   // sight, and from afar the stations with an answer, unless a snapshot left
   // without update has too few of those to show the city by.
   const whole = mapScreenOn() && state.mapStationsGrade === state.grade;
+  // The city is kept whole for the grade; a chosen network is picked out of it here.
+  const city = whole && state.network ? state.mapStations.filter(networkChosen) : state.mapStations;
   let stations = state.stations;
   if (whole && labelled) {
-    stations = state.mapStations.filter((station) => bounds.contains([station.location.lat, station.location.lon]));
+    stations = city.filter((station) => bounds.contains([station.location.lat, station.location.lon]));
   } else if (whole) {
-    const answered = state.mapStations.filter((station) => station.grade.status !== 'NO_FRESH_DATA');
-    stations = answered.length >= MAP_ANSWERED_ENOUGH ? answered : state.mapStations;
+    const answered = city.filter((station) => station.grade.status !== 'NO_FRESH_DATA');
+    stations = answered.length >= MAP_ANSWERED_ENOUGH ? answered : city;
   }
   // On a phone's map screen a tap puts the station on a card at the edge of the
   // map, and that station's pin stays on the map however far out it is.
   const card = mapScreenOn();
   const picked = card ? state.mapCardId : null;
   if (picked && whole && !stations.some((station) => station.id === picked)) {
-    const station = state.mapStations.find((item) => item.id === picked);
+    const station = city.find((item) => item.id === picked);
     if (station) stations = [...stations, station];
   }
   const wanted = new Set();
@@ -6307,7 +6611,9 @@ function stepDrive(now = Date.now()) {
     view.kind = 'loading';
     return view;
   }
-  const thin = new Set(state.stations.filter(driveThin).map((station) => station.id));
+  // With a network chosen: the other networks' stations right where the phone is.
+  const known = state.hereStations.length ? [...state.stations, ...state.hereStations] : state.stations;
+  const thin = new Set(known.filter(driveThin).map((station) => station.id));
   // A station ours saw lately stays in «👁 Свои» even while its only feed is quiet.
   view.around = state.stations
     .filter((station) => station.location && (drive.ownOnly ? driveOwnSeen(station.id) : !thin.has(station.id)))
@@ -6320,7 +6626,7 @@ function stepDrive(now = Date.now()) {
   const itemFor = (id) => {
     const listed = view.around.find((item) => item.station.id === id);
     if (listed) return listed;
-    const station = state.stations.find((item) => item.id === id && item.location);
+    const station = known.find((item) => item.id === id && item.location);
     return station ? driveItem(phone, station, heading) : null;
   };
   if (drive.sent) {
@@ -6381,7 +6687,8 @@ function stepDrive(now = Date.now()) {
     return view;
   }
   if (!state.stations.length) {
-    view.kind = 'loading';
+    // A chosen network with no station on the list is not a list still loading.
+    view.kind = state.network && state.listLoaded ? 'empty' : 'loading';
     return view;
   }
   if (!view.around.length && !drive.ownOnly) {
@@ -6749,6 +7056,7 @@ function drivePanels(view) {
       <button type="button" class="drive-btn skip" data-drive="location-help">Что делать</button>` };
   }
   if (view.kind === 'loading') return { sheet: '<p class="drive-line">Загружаем заправки рядом…</p>' };
+  if (view.kind === 'empty' && state.network) return { sheet: `${where(`В ${DRIVE_RADIUS_METRES / 1000} км нет заправок ${networkPhrase()}`)}${driveAllNetworks()}` };
   if (view.kind === 'empty') return { sheet: `${where(`В ${DRIVE_RADIUS_METRES / 1000} км заправок нет`)}${meta('Приложение знает заправки Петербурга и области.')}` };
   if (view.kind === 'line') {
     const says = drive.ownOnly ? { text: `${driveGradeLabel()} есть`, tone: 'yes' } : driveSays(station);
@@ -6802,9 +7110,10 @@ function drivePanels(view) {
       return { sheet: `${where('Данные устарели')}<p class="drive-line">Последнее обновление ${escapeHtml(formatAge(age))}</p>
         ${meta(`Свежих ответов нет, поэтому заправки серые. Это не значит, что ${driveGradeLabel()} нет: источники давно не обновлялись. Обновление возобновится само.`)}` };
     }
-    if (!focus) return { sheet: `${where(`Впереди ${driveGradeLabel()} нет`)}<p class="drive-line">Рядом ${label} нет ни на одной заправке</p>` };
+    // With one network chosen, «нет» is about that network alone, and says so.
+    if (!focus) return { sheet: `${where(`Впереди ${driveGradeLabel()} нет`)}<p class="drive-line">Рядом ${label} нет ни на одной заправке${state.network ? ` ${escapeHtml(networkPhrase())}` : ''}</p>${driveAllNetworks()}` };
     return { sheet: `${where(`Впереди ${driveGradeLabel()} нет`)}${still ? driveGo(station) : ''}
-      <p class="drive-line">Ближайшая с ${label} — ${escapeHtml(shortNetwork(station.network))}, <span class="drive-yes">${escapeHtml(`${driveDistance(focus.metres)}${driveDirection(focus.turn)}`)}</span></p>${meta(driveMeta(station))}${still ? meta(driveRouteNote(station.id)) : ''}${driveOptions(view)}` };
+      <p class="drive-line">Ближайшая с ${label} — ${escapeHtml(shortNetwork(station.network))}, <span class="drive-yes">${escapeHtml(`${driveDistance(focus.metres)}${driveDirection(focus.turn)}`)}</span></p>${meta(driveMeta(station))}${still ? meta(driveRouteNote(station.id)) : ''}${driveOptions(view)}${driveAllNetworks()}` };
   }
   if (view.kind === 'question') {
     const name = shortNetwork(drive.question.network);
@@ -6900,7 +7209,17 @@ function driveSentPanel(title) {
 function driveGradesPick() {
   const buttons = Object.keys(GRADE_LABELS).map((grade) => `<button type="button" class="drive-grade${grade === state.grade ? ' on' : ''}" data-drive="grade" data-grade="${grade}" aria-pressed="${grade === state.grade}">${escapeHtml(driveGradeLabel(grade))}</button>`).join('');
   return `<span class="drive-where">Моя марка</span><div class="drive-grades">${buttons}</div>
+    <span class="drive-where">Заправки</span>
+    <button type="button" class="drive-pick-problem drive-pick-net" data-drive="networks">${state.network ? `Только ${escapeHtml(networkName(state.network))}` : 'Все сети'} · выбрать</button>
     <button type="button" class="drive-pick-close" data-drive="pick-close">Готово</button>`;
+}
+
+// Under a sheet that found nothing in the chosen network: what is shown, and
+// one touch to show every network again.
+function driveAllNetworks() {
+  if (!state.network) return '';
+  return `<p class="drive-meta">Показаны только заправки ${escapeHtml(networkPhrase())}.</p>
+    <button type="button" class="drive-btn skip" data-drive="all-networks">Показать все сети</button>`;
 }
 
 function driveThemePick() {
@@ -7186,7 +7505,7 @@ function driveDelete(stationId) {
 // The road itself, with its traffic, is a navigator's job: the route opens in
 // Yandex Maps, the app when it is installed and the site when not.
 function openDriveRoute(id) {
-  const place = state.stations.find((item) => item.id === id)?.location;
+  const place = listedStation(id)?.location;
   if (!place) return false;
   track('route_open', { station: id });
   // Наш экран — про топливо, а вести по дороге умеет Яндекс. Если браузер не
@@ -7220,7 +7539,7 @@ function yandexPlaceUrl(station) {
 }
 
 function openDriveYandex(id) {
-  const url = yandexPlaceUrl(state.stations.find((item) => item.id === id));
+  const url = yandexPlaceUrl(listedStation(id));
   if (!url) return;
   track('route_open', { station: id });
   window.open(url, '_blank', 'noopener');
@@ -7368,6 +7687,13 @@ function onDriveTap(event) {
     openDriveYandex(station);
   } else if (action === 'target') {
     tapDriveStation(station);
+  } else if (action === 'all-networks') {
+    chooseNetwork(null);
+  } else if (action === 'networks') {
+    // The list of networks comes over the navigator, the way a station's card does.
+    drive.pick = null;
+    renderDrive({ force: true });
+    showNetworkChoice();
   } else if (action === 'own') {
     drive.ownOnly = !drive.ownOnly;
     drive.tapped = null;
@@ -7477,7 +7803,7 @@ function onDriveTap(event) {
 // waiting for a connection when there is none, under the club's own rules.
 function sendDriveMark(stationId, seen, reason) {
   if (!stationId) return;
-  const station = state.stations.find((item) => item.id === stationId);
+  const station = listedStation(stationId);
   const grade = state.grade;
   const draft = composeDraft(stationId);
   const queue = reason === 'at_station' ? draft?.queue ?? null : null;
@@ -7514,7 +7840,7 @@ function sendDriveLook(stationId, reason, { inline = false } = {}) {
   const chosen = draft?.chosen || {};
   const grades = Object.keys(GRADE_LABELS).filter((grade) => grade in chosen);
   if (!stationId || !grades.length) return;
-  const station = state.stations.find((item) => item.id === stationId);
+  const station = listedStation(stationId);
   const queue = draft.queue ?? null;
   composeDrafts.delete(stationId);
   const words = grades.map((grade) => `${driveGradeLabel(grade)} ${chosen[grade] ? 'есть' : 'нет'}`).join(', ');

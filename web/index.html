@@ -96,6 +96,12 @@
           </div>
         </div>
 
+        <!-- One network or all of them: web/app.js, showNetworkChoice. -->
+        <div class="network-row">
+          <button type="button" class="network-button" id="networkButton" aria-haspopup="dialog">Заправки: все сети ▾</button>
+          <button type="button" class="network-reset" id="networkReset" aria-label="Показать все сети" hidden>✕</button>
+        </div>
+
         <div class="search-row">
           <label class="search-box">
             <span aria-hidden="true">⌕</span>
@@ -148,6 +154,10 @@
             </div>
             <button type="button" class="map-round" id="mapLocate" aria-label="Где я">⌖</button>
           </div>
+          <div class="map-net" id="mapNet">
+            <button type="button" class="map-net-button" id="mapNetwork" aria-haspopup="dialog">⛽ Все сети</button>
+            <button type="button" class="map-net-reset" id="mapNetworkReset" aria-label="Показать все сети" hidden>✕</button>
+          </div>
           <!-- A phone's map screen: the station tapped on the map (web/app.js, showMapCard). -->
           <div class="map-card" id="mapCard" hidden></div>
           <div class="map-tiles-note" id="mapTilesNote" hidden>Фон карты не загружается: нет связи с сервером карт. Заправки и их цвета показаны верно.</div>
@@ -197,6 +207,8 @@
     <div class="drive-second">
       <div class="drive-glass drive-speed"><span id="driveSpeed">—</span><small>км/ч</small></div>
       <button type="button" class="drive-glass drive-own" data-drive="own" aria-pressed="false">👁 Свои</button>
+      <!-- The one network chosen; a touch shows all of them again. -->
+      <button type="button" class="drive-glass drive-net" id="driveNetwork" data-drive="all-networks" hidden></button>
     </div>
     <small class="drive-credit">© OpenStreetMap</small>
     <section class="drive-sheet" id="driveSheet" hidden></section>
@@ -223,7 +235,7 @@
     <article class="station-card">
       <button class="card-main">
         <span class="card-topline"><strong class="network"></strong><span class="distance"></span></span>
-        <span class="address"></span>
+        <span class="card-subline"><span class="address"></span><b class="price"></b></span>
         <span class="grade-chips"></span>
         <span class="verdict"><span class="verdict-dot"></span><span class="verdict-text"></span><span class="wait"></span></span>
         <span class="facts"></span>

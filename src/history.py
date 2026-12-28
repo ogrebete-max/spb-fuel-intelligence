@@ -91,7 +91,8 @@ def _transition(previous: dict[str, Any], status: str, signal: str, at: str) -> 
             interpretation = "availability_appeared"
     elif old_group == "positive" and new_group == "negative":
         kind, confidence, interpretation = "BECAME_UNAVAILABLE", "high" if "official" in signal else "medium", "availability_disappeared"
-    elif old_group != "positive" and new_group == "positive":
+    elif old_group not in {"positive", "restricted"} and new_group == "positive":
+        # From «ограниченная продажа» to «есть» nothing appeared: it was on sale.
         kind, confidence, interpretation = "NEW_POSITIVE_SIGNAL", "medium" if signal in {"official_positive", "independent_positive"} else "low", "new_positive_signal"
     else:
         kind, confidence, interpretation = "STATUS_CHANGED", "low", "status_changed"
@@ -153,7 +154,12 @@ def update_history_data(history: dict[str, Any] | None, snapshot: dict[str, Any]
                 })
                 if group == "positive":
                     entry["last_positive_at"] = at
-                    if availability_group(str(old.get("current_status"))) != "positive":
+                    was = availability_group(str(old.get("current_status")))
+                    if was == "restricted":
+                        # Since the limited sale began, never an older date: a
+                        # «нет» or a gap may lie before it.
+                        entry["positive_since"] = old.get("current_since") or at
+                    elif was != "positive":
                         entry["positive_since"] = at
                     entry["negative_since"] = None
                 elif group == "negative":

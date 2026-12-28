@@ -165,6 +165,20 @@ class CollectorTests(unittest.TestCase):
             error="RuntimeError: АЗС Teboil: Яндекс просит доказать, что мы не робот (→ https://yandex.ru/showcaptcha)"))
         self.assertTrue(captcha["disabled"])
         self.assertIn("обходить его не будем", captcha["note"])
+        # Closed in November 2026, each the way its host fails in our run logs.
+        for name, error in {
+            "gdebenzin-full-aoi": "https://xn--90addebmh2bc.xn--p1ai/api/v1/map: timed out",
+            "benzinest-full-aoi": "https://benzinest.ru/api/stations: HTTP Error 502: Bad Gateway",
+            "gdebenzi": "URLError: <urlopen error [Errno -5] No address associated with hostname>",
+            "gdebenzin24": "URLError: <urlopen error [Errno 111] Connection refused>",
+            "gdezapravka-full-aoi": "URLError: <urlopen error [Errno -3] Temporary failure in name resolution>",
+            "sber-full-aoi": "https://sberazs.ru/api/stations: Expecting value: line 2 column 5 (char 5)",
+        }.items():
+            closed = refresh_live.gone(refresh_live._result(name, started, ok=False, status=0, size=0, error=error))
+            self.assertTrue(closed.get("disabled"), name)
+        # tofuel comes and goes, benzinradar's reason is not known: both stay in sight.
+        for name in ("tofuel-full-aoi", "benzinradar-full-aoi"):
+            self.assertFalse(refresh_live.gone(refresh_live._result(name, started, ok=False, status=0, size=0, error="timed out"))["ok"])
         missing = refresh_live.gone(refresh_live._result(
             "yandex-maps", started, ok=False, status=0, size=0, error="RuntimeError: АЗС Teboil: fuel block missing"))
         self.assertFalse(missing["ok"])

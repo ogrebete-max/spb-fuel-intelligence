@@ -183,7 +183,8 @@ GONE = {
                "если заработает снова, будет учитываться сам"),
     # From 18 Oct 2026 the domain points to another site (RoomTry AI), whose
     # certificate does not name it; the map of stations is gone with it.
-    "gdebenzin-full-aoi": ("Hostname mismatch",
+    # Some days it does not answer at all, which is the same closed site.
+    "gdebenzin-full-aoi": (("Hostname mismatch", "timed out"),
                            "гдебензин.рф с 18.10 ведёт на чужой сайт, карты АЗС там больше нет; "
                            "проверку сертификата ради него не отключаем"),
     # From 6 Nov 2026 Yandex answers GitHub's servers with its «are you a
@@ -192,13 +193,34 @@ GONE = {
     "yandex-maps": ("не робот",
                     "Яндекс с 6.11 показывает серверам GitHub проверку «вы не робот»; это отказ роботам, "
                     "обходить его не будем — раз в 20 минут пробуем одной страницей"),
+    # Five more closed in November 2026, when the shortage eased (28 Dec 2026,
+    # by thirty of our own run logs from October to December).
+    "benzinest-full-aoi": ("502: Bad Gateway",
+                           "benzinest.ru с конца ноября на любой адрес отвечает «502»; "
+                           "если заработает снова, будет учитываться сам"),
+    "gdebenzi": ("No address associated with hostname",
+                 "у gdebenzi.ru с 21–23.11 нет адреса в сети, хотя домен оплачен; "
+                 "до этого он отказывал серверам GitHub"),
+    "gdebenzin24": (("Connection refused", "timed out"),
+                    "gdebenzin24.ru с конца ноября не отвечает, с середины декабря отказывает в соединении; "
+                    "если заработает снова, будет учитываться сам"),
+    "gdezapravka-full-aoi": ("Temporary failure in name resolution",
+                             "gdezapravka.ru с 8–10.11 не находится по имени; "
+                             "если вернётся, будет учитываться сам"),
+    # sberazs.ru sends every address to 2GIS's fuel map, a page instead of data.
+    "sber-full-aoi": ("Expecting value",
+                      "карта Сбера sberazs.ru с 17–20.11 закрыта: любой её адрес ведёт на карту топлива 2ГИС, "
+                      "которую мы читаем отдельно"),
 }
 
 
 def gone(result: dict[str, Any]) -> dict[str, Any]:
     """A closed source failing the way it closed, reported as switched off."""
     known = GONE.get(result.get("name"))
-    if result.get("ok") or not known or known[0] not in str(result.get("error") or ""):
+    if result.get("ok") or not known:
+        return result
+    signs = (known[0],) if isinstance(known[0], str) else known[0]
+    if not any(sign in str(result.get("error") or "") for sign in signs):
         return result
     return result | {"ok": True, "http_status": "off", "error": None, "disabled": True, "note": known[1]}
 

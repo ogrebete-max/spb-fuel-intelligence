@@ -34,6 +34,12 @@ PREMIUM_MARKERS = (
 )
 
 
+# Plain diesel by its season and class: «ДТ», «ДТл», «ДТз», «ДТ-З-К5»,
+# «ДТ зимнее*». Only summer diesel was known until 28 Dec 2026, so in winter a
+# station's «ДТ-З-К5 — есть» was dropped while its empty «ДТл — нет» was read.
+DIESEL_NAME = re.compile(r"^(?:дт|dt)(?:л|з|е|м|а|м/с|лет\w*|зим\w*|межсезон\w*|аркт\w*)?(?:к5|евро5|euro5)?\*?$")
+
+
 def is_premium_grade(value: Any) -> bool:
     raw = str(value or "").strip().lower().replace("ё", "е")
     if not raw:
@@ -55,7 +61,7 @@ def canonical_grade(value: Any, *, allow_premium: bool = False) -> str | None:
         return "AI98"
     if re.search(r"(?:^|[^0-9])100(?:[^0-9]|$)", raw) or compact.startswith(("ai100", "аи100", "a100", "100")):
         return "AI100"
-    if any(token in raw for token in ("дизел", "diesel")) or compact in {"dt", "дт", "дтл"}:
+    if any(token in raw for token in ("дизел", "diesel")) or DIESEL_NAME.match(compact):
         return "DT"
     if any(token in raw for token in ("lpg", "пропан", "газ", "суг", "метан", "cng")):
         return "LPG"

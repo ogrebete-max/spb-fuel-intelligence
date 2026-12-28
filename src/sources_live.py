@@ -256,6 +256,23 @@ def normalize_telegram_post(post: dict[str, Any], *, observed_at: str | None = N
 # stays in the same provenance cluster as the direct source, so a relay and the
 # original can never be counted as two independent confirmations.
 GPN_RELAY_BRANDS = {"GPN"}
+# Teboil's zero never comes with a price and its one always does: the zero says
+# only «no price listed». Drivers saw 95 at 12 of the 14 stations it called
+# empty in December. Lukoil's rows have no prices at all, and of the seven other
+# answers at stations its zeros called empty five were «есть» (28 Dec 2026).
+PRICELESS_ZERO_BRANDS = {"TEBOIL", "LUKOIL"}
+
+
+def relay_grade(brand: str, name: Any) -> str | None:
+    """Lukoil's «ЕВРО» is its plain fuel, sold beside the branded «ЭКТО».
+
+    Elsewhere the word marks a dearer blend. Until 28 Dec 2026 every answer this
+    feed has for Lukoil was dropped for it, though at 89 of 129 stations around
+    the city it said «АИ 95 ЕВРО — есть», and nine other votes in ten agreed.
+    """
+    if brand == "LUKOIL":
+        name = re.sub(r"\s+евро\s*$", "", str(name or ""), flags=re.IGNORECASE)
+    return canonical_grade(name)
 
 
 def normalize_toplivo_direct(station: dict[str, Any], *, updated_at: str | None) -> list[dict[str, Any]]:
@@ -266,12 +283,18 @@ def normalize_toplivo_direct(station: dict[str, Any], *, updated_at: str | None)
         f"{brand}:{station.get('n')}:{station.get('la')}:{station.get('lo')}",
         brand, station.get("a"), station.get("la"), station.get("lo"),
     )
-    for fuel in station.get("f") or []:
-        if len(fuel) < 3:
+    fuels = [fuel for fuel in station.get("f") or [] if len(fuel) >= 3]
+    # One grade may stand in several rows, one a product: winter and summer
+    # diesel, or Teboil's «АИ-95-К5, 74.6, 1» beside its blank «95, "", 0». The
+    # grade is sold if any of its products is (28 Dec 2026).
+    on_sale = {relay_grade(brand, fuel[0]) for fuel in fuels if fuel[2] == 1}
+    for raw_grade, raw_price, raw_available, *_ in fuels:
+        if raw_available != 1 and relay_grade(brand, raw_grade) in on_sale:
             continue
-        raw_grade, raw_price, raw_available = fuel[0], fuel[1], fuel[2]
+        if raw_available != 1 and brand in PRICELESS_ZERO_BRANDS and raw_price in (None, ""):
+            continue
         rec["evidence"].append(_evidence(
-            canonical_grade(raw_grade),
+            relay_grade(brand, raw_grade),
             "AVAILABLE" if raw_available == 1 else "NOT_AVAILABLE",
             "official_relay" if is_relay else "network_claim_aggregated",
             "gazpromneft-official" if is_relay else f"toplivo-network:{brand}",

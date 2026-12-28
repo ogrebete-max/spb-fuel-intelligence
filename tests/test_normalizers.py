@@ -38,6 +38,11 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(canonical_grade("АИ-92"), "AI92")
         self.assertEqual(canonical_grade("ДТл"), "DT")
         self.assertEqual(canonical_grade("diesel"), "DT")
+        # Winter and all-season diesel, as the networks' own feeds write it.
+        for name in ("ДТ", "ДТз", "ДТЛ", "ДТ-З-К5", "ДТ-Е-К5", "ДТ-Л-К5", "ДТ зимнее*", "ДТ летнее", "ДТ м/с*", "Дизель Зимний"):
+            self.assertEqual(canonical_grade(name), "DT", name)
+        for name in ("ДТ+", "Teboil ДТ+", "ДТ Танеко", "G-ДТ", "ДТП"):
+            self.assertIsNone(canonical_grade(name), name)
         self.assertEqual(canonical_grade("ГАЗ"), "LPG")
 
     def test_a_branded_grade_does_not_answer_for_the_plain_one(self) -> None:

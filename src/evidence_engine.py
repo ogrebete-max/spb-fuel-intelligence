@@ -945,6 +945,11 @@ def travel_advice(evaluated: dict[str, Any], timeline: dict[str, Any] | None = N
     limit = evaluated.get("limit_liters")
     trust = int(evaluated.get("trust_score") or 0)
     held_for = (timeline or {}).get("duration_seconds")
+    # «Появилось только что» needs a «нет» before it. After a gap in the data the
+    # count starts anew as well, and with fuel at every station that read as a
+    # delivery to be snatched up (28 Dec 2026).
+    came_back = ((timeline or {}).get("last_transition") or {}).get("kind") == "BECAME_AVAILABLE"
+    just_seen = held_for is not None and held_for < 20 * 60
     cars_from = queue.get("cars_from")
 
     wait_text = None
@@ -966,7 +971,7 @@ def travel_advice(evaluated: dict[str, Any], timeline: dict[str, Any] | None = N
         # Available in some form.  How likely is it to still be there on arrival?
         if held_for is not None and held_for >= 2 * 3600:
             risk, risk_text = "low", "Наличие держится больше двух часов — шанс застать топливо высокий."
-        elif held_for is not None and held_for < 20 * 60:
+        elif just_seen and came_back:
             risk, risk_text = "medium", "Топливо появилось только что: сигнал свежий, но такой запас разбирают быстро."
         elif trust >= 70:
             risk, risk_text = "low", "Свежее подтверждение от сильного источника."
@@ -983,7 +988,7 @@ def travel_advice(evaluated: dict[str, Any], timeline: dict[str, Any] | None = N
             decision = "GO_WITH_WAIT" if (cars_from or 0) < 50 else "RISKY"
 
     parts = []
-    if held_for is not None and status not in {"NO_FRESH_DATA", "CONFIRMED_NO", "LIKELY_NOT"}:
+    if held_for is not None and (came_back or not just_seen) and status not in {"NO_FRESH_DATA", "CONFIRMED_NO", "LIKELY_NOT"}:
         parts.append(f"держится {_human_duration(held_for)}")
     if queue:
         parts.append(f"очередь: {queue['label']}" + (f" ({wait_text})" if wait_text and wait_text != "время неизвестно" else ""))
