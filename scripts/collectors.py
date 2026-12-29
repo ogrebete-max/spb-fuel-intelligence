@@ -17,7 +17,7 @@ import os
 import re
 import ssl
 import time
-from typing import Any
+from typing import Any, Iterable
 from urllib.parse import quote, urlencode
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -505,6 +505,62 @@ def transposed_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+# «has_limit» does not say how much: 60 litres at Gazpromneft, 50 at Rosneft, 30
+# at Surgutneftegaz on 29 Dec 2026, each the same at every station of the
+# network. The number stands only on a station's own card, so one card a network
+# is opened, every six hours, and what it said is kept between the runs.
+TRANSITCARD_POINT = "https://locator.transitcard.ru/web/v2/point"
+TRANSITCARD_CAPTURE = Path(__file__).resolve().parents[1] / "data" / "live" / "transitcard.json"
+LIMITS_RENEWED_AFTER = timedelta(hours=6)
+LIMITS_FORGOTTEN_AFTER = timedelta(days=3)
+
+
+def card_limits(card: dict[str, Any]) -> dict[str, float]:
+    """The smallest cap of a station card, for petrol and for diesel apart."""
+    found: dict[str, float] = {}
+    for fuel in card.get("fuelServices") or []:
+        name = str(fuel.get("name") or "").upper()
+        kind = "DT" if name.startswith("ДТ") else "petrol" if name.startswith("АИ") else None
+        for rule in (fuel.get("restrictions") or {}).values():
+            litres = (rule or {}).get("limit")
+            if kind and isinstance(litres, (int, float)) and litres > 0:
+                found[kind] = min(litres, found.get(kind, litres))
+    return found
+
+
+def transitcard_limits(stations: Iterable[dict[str, Any]], known: dict[str, Any], errors: list[str]) -> dict[str, Any]:
+    """brand → {"petrol": litres, "DT": litres, "at": when it was read}."""
+    now = datetime.now(timezone.utc)
+    limited: dict[str, list[str]] = {}
+    for station in stations:
+        if station.get("brand") and "has_limit" in station["statuses"].values():
+            limited.setdefault(station["brand"], []).append(station["id"])
+    limits: dict[str, Any] = {}
+    for brand, ids in sorted(limited.items()):
+        old = known.get(brand) or {}
+        try:
+            age = now - datetime.fromisoformat(str(old.get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            age = LIMITS_FORGOTTEN_AFTER
+        if age < LIMITS_FORGOTTEN_AFTER:
+            limits[brand] = old
+        if age < LIMITS_RENEWED_AFTER:
+            continue
+        for station_id in sorted(ids)[:2]:
+            time.sleep(1.5)
+            try:
+                card = _json(f"{TRANSITCARD_POINT}?{urlencode({'id': station_id})}",
+                             referer="https://locator.transitcard.ru/", timeout=20)
+            except Exception as exc:
+                errors.append(f"limits {brand}: {type(exc).__name__}: {exc}")
+                continue
+            found = card_limits(card if isinstance(card, dict) else {})
+            if found:
+                limits[brand] = {**found, "at": _now()}
+                break
+    return limits
+
+
 def collect_transitcard() -> dict[str, Any]:
     stations: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
@@ -532,8 +588,16 @@ def collect_transitcard() -> dict[str, Any]:
             station["prices"].update(row.get("prices") or {})
     if not stations:
         raise RuntimeError("; ".join(errors) or "transitcard: no stations returned")
+    try:
+        known = json.loads(TRANSITCARD_CAPTURE.read_text(encoding="utf-8")).get("limits") or {}
+    except (OSError, ValueError, AttributeError):
+        known = {}
+    limits = transitcard_limits(stations.values(), known, errors)
+    for station in stations.values():
+        if "has_limit" in station["statuses"].values():
+            station["limits"] = {kind: limits.get(station["brand"], {}).get(kind) for kind in ("petrol", "DT")}
     return {"captured_at": _now(), "services": TRANSITCARD_SERVICES, "errors": errors,
-            "stations": list(stations.values())}
+            "limits": limits, "stations": list(stations.values())}
 
 
 # Alfa-Bank's public fuel map: one list for all of Russia with, per grade, the

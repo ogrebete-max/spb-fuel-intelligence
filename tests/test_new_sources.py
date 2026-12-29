@@ -338,6 +338,49 @@ class TransitCardTests(unittest.TestCase):
         self.assertTrue(is_moscow_night(datetime(2026, 9, 15, 3, 59, tzinfo=timezone.utc)))
         self.assertFalse(is_moscow_night(datetime(2026, 9, 15, 4, 0, tzinfo=timezone.utc)))
 
+    def test_a_cap_that_fills_a_tank_is_a_plain_yes(self):
+        # The owner's decision of 29 Dec 2026: 50 litres a fill and more.
+        def read(limits, **statuses_):
+            row = {"id": "1", "lat": 59.9, "lon": 30.3, "brand": "Роснефть", "statuses": statuses_, "limits": limits}
+            return {grade: item["availability"] for grade, item in statuses(normalize_transitcard(row, "2026-12-29T09:00:00Z")).items()}
+        self.assertEqual(read({"petrol": 50.0, "DT": 200.0}, AI95="has_limit", DT="has_limit"), {"AI95": "AVAILABLE", "DT": "AVAILABLE"})
+        self.assertEqual(read({"petrol": 30.0, "DT": 200.0}, AI95="has_limit", DT="has_limit"), {"AI95": "LIMITED", "DT": "AVAILABLE"})
+        # A cap of a size nobody told is still a limited sale.
+        self.assertEqual(read({"petrol": 60.0, "DT": None}, AI92="has_limit", DT="has_limit"), {"AI92": "AVAILABLE", "DT": "LIMITED"})
+        self.assertEqual(read(None, AI95="has_limit"), {"AI95": "LIMITED"})
+        self.assertEqual(read({"petrol": 60.0}, AI95="unavailable"), {"AI95": "LIKELY_NOT"})
+
+    def test_the_cap_is_read_from_one_card_a_network_and_kept(self):
+        card = {"fuelServices": [
+            {"name": "АИ-95", "restrictions": {"all": {"status": "has_limit", "limit": 50.0}, "plastic": None, "mobile": None}},
+            {"name": "АИ-92", "restrictions": {"all": None, "plastic": {"status": "has_limit", "limit": 40.0}, "mobile": {"status": "unavailable", "limit": None}}},
+            {"name": "ДТ2", "restrictions": {"all": {"status": "has_limit", "limit": 200.0}}}, {"name": "Метан", "restrictions": None},
+        ]}
+        self.assertEqual(collectors.card_limits(card), {"petrol": 40.0, "DT": 200.0})
+        stations = [{"id": str(index), "brand": brand, "statuses": {"AI95": status}} for index, (brand, status) in enumerate(
+            (("Роснефть", "has_limit"), ("Роснефть", "has_limit"), ("Газпромнефть", "has_limit"), ("Опти", "has_limit"), ("Татнефть", "available")))]
+        ago = lambda **age: iso(datetime.now(timezone.utc) - timedelta(**age))
+        known = {"Газпромнефть": {"petrol": 60.0, "at": ago(hours=1)}, "Роснефть": {"petrol": 50.0, "at": ago(hours=9)}, "Опти": {"petrol": 60.0, "at": ago(days=4)}}
+        asked: list[str] = []
+        original, pause = collectors._json, collectors.time.sleep
+        collectors.time.sleep = lambda seconds: None
+        try:
+            collectors._json = lambda url, **kwargs: asked.append(url) or card
+            fresh = collectors.transitcard_limits(stations, known, [])
+            # One card of Роснефть and one of Опти; Газпромнефть was read an hour ago.
+            self.assertEqual(len(asked), 2)
+            self.assertEqual({brand: item["petrol"] for brand, item in fresh.items()}, {"Газпромнефть": 60.0, "Роснефть": 40.0, "Опти": 40.0})
+
+            def down(url, **kwargs):
+                raise OSError("timed out")
+            collectors._json, errors = down, []
+            kept = collectors.transitcard_limits(stations, known, errors)
+        finally:
+            collectors._json, collectors.time.sleep = original, pause
+        # The site does not answer: a cap of this morning stands, one of four days ago is forgotten.
+        self.assertEqual({brand: item["petrol"] for brand, item in kept.items()}, {"Газпромнефть": 60.0, "Роснефть": 50.0})
+        self.assertTrue(errors)
+
     def test_too_few_transactions_is_no_statement(self):
         self.assertEqual(self.normalized("3667CCD167F84701E053034A14AC6B2D", self.capture["captured_at"]), {})
         selling = self.normalized("37D4D07BCC3EB6BAE063024A14ACBDBA", self.capture["captured_at"])

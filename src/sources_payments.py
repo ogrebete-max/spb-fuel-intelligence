@@ -111,6 +111,11 @@ TRANSITCARD_STATUS = {
     "has_limit": "LIMITED",
     "unavailable": "LIKELY_NOT",
 }
+# A cap that fills an ordinary tank is no shortage. The owner's decision of 29
+# Dec 2026, when 60 litres a fill at Gazpromneft and 50 at Rosneft made two
+# hundred stations read «ограниченная продажа» with petrol at all of them. A
+# smaller cap, or one whose size nobody told, is still a limited sale.
+FULL_TANK_LITRES = 50
 MOSCOW = timezone(timedelta(hours=3))
 # A quiet forecourt sees no fuel-card transactions at night, and the locator
 # then shows "unavailable" for a grade nobody is buying. From 23:00 to 07:00
@@ -137,9 +142,15 @@ def normalize_transitcard(row: dict[str, Any], captured_at: str | None = None) -
         availability = TRANSITCARD_STATUS.get(str(status))
         if availability is None or (availability == "LIKELY_NOT" and unsure_of_quiet):
             continue
+        note = "Fuel-card transactions seen by the PPR network; the status has no time of its own."
+        if availability == "LIMITED":
+            litres = (row.get("limits") or {}).get("DT" if grade == "DT" else "petrol")
+            if litres is not None:
+                note += f" The network's cap is {litres:g} litres a fill."
+                if litres >= FULL_TANK_LITRES:
+                    availability = "AVAILABLE"
         rec["evidence"].append(_evidence(
             grade, availability, "payment_projection", "transitcard-payments",
-            independent=False, raw_status=status,
-            note="Fuel-card transactions seen by the PPR network; the status has no time of its own.",
+            independent=False, raw_status=status, note=note,
         ))
     return [rec]
