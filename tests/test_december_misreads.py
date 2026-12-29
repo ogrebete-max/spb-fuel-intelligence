@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import unittest
 
+from scripts.build_snapshot import prediction_row
 from src.evidence_engine import travel_advice
 from src.history import timeline_for, update_history_data
 from src.sources_live import normalize_toplivo_direct
@@ -56,6 +57,13 @@ class RelayRowsTests(unittest.TestCase):
         self.assertNotIn("AI95", said("LUKOIL", ("АИ 95 ЕВРО", "", 0), ("АИ 95 ЭКТО", "", 1)))
         # Another network's «Евро» stays a blend of its own.
         self.assertNotIn("AI95", said("GPN", ("АИ-95 ЕВРО", 80.0, 1)))
+
+
+class ForecastTests(unittest.TestCase):
+    def test_a_forecast_does_not_make_an_old_cap_todays(self):
+        row = prediction_row({"b": "Роснефть", "a": "дом 1", "la": 60.0, "lo": 30.3, "f": {
+            "95": {"t": "H", "src": {"a": 1798573424, "t": 1798573909}, "lim": 30}}})
+        self.assertEqual([(item["grade"], item["availability"], item["limit_liters"]) for item in row["evidence"]], [("AI95", "LIKELY", None)])
 
 
 class JustAppearedTests(unittest.TestCase):

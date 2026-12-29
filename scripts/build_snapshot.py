@@ -256,7 +256,11 @@ def prediction_row(station: dict[str, Any]) -> dict[str, Any]:
             "kind": "payment_prediction",
             "observed_at": observed,
             "price_rub": None,
-            "limit_liters": state.get("lim"),
+            # Its "lim" is a copy of a 2GIS driver's mark without the mark's date:
+            # all 182 on 29 Dec 2026 matched one, 97 of them from August to
+            # November, and under today's payment time they read as today's cap.
+            # 2GIS itself is read directly, each mark with its own date.
+            "limit_liters": None,
             "queue": None,
             # Whose time is whose: "a" Alfa-Bank, "g" 2GIS, "t" T-Bank. The
             # engine counts a tier as the feed behind its newest time whenever
